@@ -13,7 +13,7 @@
   const BUF_PAIR_COLORS = ["#ea580c", "#1565c0"];
   const STORE_TYPES = ["cigarette", "vape", "liquor", "cannabis", "convenience"];
   const STEP_KEYS = {
-    filter: ["towns"], style: ["measure", "method", "classes", "ramp", "legend"],
+    filter: ["towns"], style: ["measure", "method", "classes", "ramp", "legend", "olMeasure", "olMethod", "olClasses", "olColor", "olHide", "olLegend", "olNote"],
     condition: ["condType", "routeMode", "routeNames", "adminType", "rtNumber", "access", "minAcres", "onlyTowns", "off", "chcsOff", "stores", "condName", "focus"],
     buffer: ["miles", "bufMiles", "bufName", "bufColor"],
     show: ["show", "clip", "access", "minAcres", "off", "chcsOff", "routeMode", "routeNames", "adminType", "rtNumber", "focus"],
@@ -22,7 +22,7 @@
 
   function resetStep(state, opening, step) {
     const result = { ...state };
-    const keys = step === "all" ? [...Object.values(STEP_KEYS).flat(), "title"] : STEP_KEYS[step];
+    const keys = step === "all" ? [...Object.values(STEP_KEYS).flat(), "title", "imgMode", "condTitle", "imgItem", "imgTitles"] : STEP_KEYS[step];
     for (const key of keys) {
       if (Object.prototype.hasOwnProperty.call(opening, key)) result[key] = structuredClone(opening[key]);
       else delete result[key];
@@ -39,6 +39,22 @@
     if (n >= r.length) return r.slice();
     if (n <= 1) return [r[r.length - 1]];
     return [...Array(n)].map((_, i) => r[Math.round(i * (r.length - 1) / (n - 1))]);
+  }
+
+  function outlineShades(hex, n) {
+    const channels = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+    return Array.from({ length: n }, (_, i) => {
+      const f = n === 1 ? 1 : 0.35 + 0.65 * i / (n - 1);
+      return "#" + channels.map(c => Math.round(255 - (255 - c) * f).toString(16).padStart(2, "0")).join("");
+    });
+  }
+
+  function outlineCaption(raw) {
+    return String(raw || "").replace(/\s+/g, " ").trim().slice(0, 240).trim();
+  }
+
+  function outlineNote(methodLabel, n, hiddenCount) {
+    return `${methodLabel}, ${n} classes${hiddenCount ? "; only the classes shown are outlined" : ""}`;
   }
 
   /** Class boundaries (n + 1 numbers). Never more classes than distinct values. */
@@ -395,12 +411,27 @@
     return { checked: total > 0 && offCount === 0, indeterminate: offCount > 0 && offCount < total };
   }
 
+  function shareImageFrom(item, measure, olMeasure, outlineActive, shareKeys) {
+    return item === "share" && !shareKeys.includes(measure) && outlineActive && shareKeys.includes(olMeasure) ? "outline" : "fill";
+  }
+
+  function condOnlyTitle(name, milesList, towns) {
+    const miles = [...new Set(milesList.filter(m => m > 0))];
+    const buffer = miles.length === 1 ? ` with a ${miles[0]}-mile buffer` :
+      miles.length > 1 ? ` with ${miles.slice(0, -1).join("-, ")}- and ${miles[miles.length - 1]}-mile buffers` : "";
+    return `${name}${buffer}, ${towns.join(" and ") || "Massachusetts"}`;
+  }
+
+  function condOnlySource() {
+    return "U.S. Census Bureau TIGER/Line 2023 tracts";
+  }
+
   function sourceLine(parts) {
     const normalized = parts.map(part => (part || "").trim().replace(/\.$/, "").trim()).filter(Boolean);
     return "Sources: " + [...new Set(normalized)].join("; ") + ".";
   }
 
-  const api = { sourceLine, selectAllState, bufferMilesFor, routeTowns, townsPhrase, teamGroupShown, normalizeTeamLayers, TEAM_BUF_ORDER, BUF_PAIR_COLORS, STORE_TYPES, bufferPairColors, toggleBuffer, migrateTeamState, clipToTowns, mergedBuffer, polygonPieces, overlapOf, landShare, sharePercent, shareCell, tractShares, greenShare, cityGreen, estimateInside, slicePaths, listNames, storePlacesFor, placeTypes, fitProjection, pathFor, STEP_KEYS, resetStep, NO_CONDITION, RAMPS, METHODS, rampColors, breaks, classOf, paddedBbox, townsInBbox, filterRoutes, clipToBbox,
+  const api = { shareImageFrom, condOnlyTitle, condOnlySource, sourceLine, selectAllState, bufferMilesFor, routeTowns, townsPhrase, teamGroupShown, normalizeTeamLayers, TEAM_BUF_ORDER, BUF_PAIR_COLORS, STORE_TYPES, bufferPairColors, toggleBuffer, migrateTeamState, clipToTowns, mergedBuffer, polygonPieces, overlapOf, landShare, sharePercent, shareCell, tractShares, greenShare, cityGreen, estimateInside, slicePaths, listNames, storePlacesFor, placeTypes, fitProjection, pathFor, STEP_KEYS, resetStep, NO_CONDITION, RAMPS, METHODS, rampColors, outlineShades, outlineNote, outlineCaption, breaks, classOf, paddedBbox, townsInBbox, filterRoutes, clipToBbox,
     pointsInBbox, pointsInTracts, nearestEdge, storeRows, filterOpenSpace, bufferEach, touchedTracts, countByTown, touchingGroup, acsRange, encodeState, decodeState };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.ExplorerCore = api;

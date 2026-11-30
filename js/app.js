@@ -163,7 +163,15 @@
     const tab = team ? "term-project" : TABS.includes(name) ? name : "exercise-4";
     document.querySelectorAll("[data-tab]").forEach(a => a.setAttribute("aria-selected", String(a.dataset.tab === tab)));
     document.querySelectorAll("[data-panel]").forEach(p => { p.hidden = !p.dataset.panel.split(" ").includes(tab); });
-    if (tab !== "term-project") { document.title = PAGE_TITLE; if (window.explorer) window.explorer.map.invalidateSize(); return; }
+    if (tab !== "term-project") {
+      document.title = PAGE_TITLE;
+      if (window.explorer) {
+        window.explorer.s.tab = tab;
+        window.explorer.renderPanel();
+        window.explorer.map.invalidateSize();
+      }
+      return;
+    }
     if (team) showTeam(team, fromLink); else showCards();
   }
 
@@ -195,7 +203,6 @@
     }
     document.querySelectorAll("[data-tab]").forEach(a => a.addEventListener("click", ev => {
       ev.preventDefault(); history.replaceState(null, "", `#${a.dataset.tab}`);
-      if (a.dataset.tab !== "term-project") window.explorer.s.tab = a.dataset.tab;
       showTab(a.dataset.tab);
     }));
     window.addEventListener("hashchange", route);

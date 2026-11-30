@@ -7,6 +7,13 @@
     pct_65plus: { label: "Residents 65 and older", src: "Census estimate (ACS 2019–2023)", unit: "%", decimals: 1, moe: "pct_65plus_moe90" },
     pct_hh_children: { label: "Households with children under 18", src: "Census estimate (ACS 2019–2023)", unit: "%", decimals: 1, moe: "pct_hh_children_moe90" }
   };
+  const MIDTERM_IMAGES = [
+    ["health", "Part 3 · Health outcome map", "Your health outcome colors only.", "tracts"],
+    ["share", "Part 4 · Population share", "The population share colors only.", "tracts"],
+    ["cond", "Part 4 · Neighborhood condition and its buffer", "Tracts as outlines, with your roads or parks and the buffer.", "cond"],
+    ["overlay", "Part 4 · Map overlay: health outcome and population share", "Your health outcome colors, your condition and buffer on top, and your population share as outlines if you add it (step 2, Outline layer).", "all"],
+    ["hp", "★ High Pass · Second health outcome", "Your second health outcome colors only.", "tracts"]
+  ];
   const COLUMN_NOTES = {
     green: "<b>Public green space</b> The share of the census tract's land that is public open space. It counts land only, not water. It leaves out open space whose public access is limited, closed or unknown, such as some cemeteries and parkways. It follows the minimum acres and the parks you switch off in step 3.",
     value: "<b>Value</b> The census tract's value for the layer chosen in step 2, in the unit shown in the column heading.",
@@ -23,6 +30,7 @@
   const FOCUS_COLS = ["#d97706", "#2563eb", "#c026d3", "#0f766e", "#dc2626", "#4d7c0f"];
   const FOCUS_DASH = ["", "10 6", "3 5"];
   const STORE_COLORS = { cigarette: "#c62828", vape: "#f9a825", liquor: "#283593", cannabis: "#6d4c41", convenience: "#ad1457" };
+  const PARKS_LABEL = "Parks and open space", CHC_LABEL = "Community health centers";
   const CHC_COLOR = "#c2185b"; // community health centers, as in the approved Question B mockup
   const ACCESS = [["Y", "Y · open to the public"], ["L", "L · limited access"], ["N", "N · not open"], ["X", "X · unknown"], ["any", "Any access"]];
 
@@ -36,6 +44,8 @@
   const BUF_BOX_LABELS = { parks: "Parks", routes: "Roads", chcs: "Health centers", stores: "Stores" };
   const selectAllBox = (key, text, offCount, total) => `<label class="selall"><input type="checkbox" data-k="${key}" ${C.selectAllState(offCount, total).checked ? "checked" : ""}><span>${text}</span></label>`;
   const el = (tag, attrs = {}, html = "") => { const e = document.createElement(tag); for (const k in attrs) e.setAttribute(k, attrs[k]); e.innerHTML = html; return e; };
+
+  const optionGroup = (heading, options) => `<optgroup label="${esc(heading)}">${options}</optgroup>`;
 
   /** Property holding a measure's value / 95% range (PLACES columns end in _CrudePrev / _Crude95CI). */
   // Term Project layers read from a question's file (data/term/…): { key: {label, unit, src, decimals, year} }.
@@ -66,9 +76,10 @@
 
   const DEFAULT_STATE = {
     towns: [], measure: "BPHIGH", method: "quantile", classes: 5, ramp: "Blues", legend: "",
+    olMeasure: "", olMethod: "quantile", olClasses: 3, olColor: "#c026d3", olHide: [], olLegend: "", olNote: "",
     condType: "routes", routeMode: "name", routeNames: [], adminType: 2, rtNumber: "1",
     access: "Y", minAcres: 0, onlyTowns: false, off: [], miles: 0.12,
-    bufColor: "#ea580c", condName: "", bufName: "", title: "", focus: null
+    bufColor: "#ea580c", condName: "", bufName: "", title: "", imgMode: "all", condTitle: "", imgItem: "overlay", imgTitles: {}, focus: null
   };
 
   let explorerCount = 0;
@@ -95,6 +106,8 @@
     set(key, value, refit) {
       this.s[key] = value;
       if (key === "measure") this.s.legend = measureLabel(value);
+      if (key === "olMeasure" || key === "olMethod" || key === "olClasses") this.s.olHide = [];
+      if (key === "olMeasure") this.s.olLegend = "";
       if (key === "towns" || key === "condType" || key === "access" || key === "minAcres" || key === "onlyTowns") this.s.focus = null;
       return this.update(refit);
     }
@@ -115,8 +128,9 @@
       // Her pick 2026-11-25 (Choice 1 B): what the buffer holds sits in a band above the map, where it is hard to miss.
       this.bandEl = el("div", { class: "xband", "aria-live": "polite" }); this.bandEl.hidden = true;
       const mapCol = el("div", { class: "xmapcol" });
-      const id = `xstrength-${++explorerCount}`;
-      this.overlapId = `xp-ov-${explorerCount}`;
+      this.instanceId = ++explorerCount;
+      const id = `xstrength-${this.instanceId}`;
+      this.overlapId = `xp-ov-${this.instanceId}`;
       const bar = el("div", { class: "xviewbar" }, `<label for="${id}">Opacity of buffers and neighborhood conditions</label><input id="${id}" type="range" min="0" max="100" step="5" value="100"><output>100%</output><button type="button" class="btn ghost peek" aria-pressed="false">Census tract colors only (press and hold)</button>`);
       const range = bar.querySelector("input"), output = bar.querySelector("output"), peek = bar.querySelector("button");
       range.addEventListener("input", () => { this.viewAlpha = Number(range.value) / 100; output.textContent = `${range.value}%`; this.applyView(); });
@@ -136,11 +150,14 @@
       this.map = L.map(this.mapEl, { preferCanvas: true, zoomSnap: 0.25 });
       L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
         { maxZoom: 16, attribution: "Basemap: Esri, HERE, Garmin, © OpenStreetMap contributors, and the GIS user community" }).addTo(this.map);
+      const outlinePane = this.map.createPane("outline");
+      outlinePane.style.zIndex = 410; outlinePane.style.pointerEvents = "none";
+      this.olRenderer = L.canvas({ pane: "outline" });
       this.map.createPane("buffers"); this.map.getPane("buffers").style.zIndex = 415;
       this.bufRenderer = L.svg({ pane: "buffers" }).addTo(this.map);
       this.map.createPane("overlay"); this.map.getPane("overlay").style.zIndex = 420;
       this.overlayRenderer = L.canvas({ pane: "overlay" });
-      this.lyr = { grey: L.layerGroup(), tracts: L.layerGroup(), cond: L.layerGroup(), buf: L.layerGroup(), pair: L.layerGroup(), focus: L.layerGroup(), pick: L.layerGroup() };
+      this.lyr = { grey: L.layerGroup(), tracts: L.layerGroup(), outline: L.layerGroup(), cond: L.layerGroup(), buf: L.layerGroup(), pair: L.layerGroup(), focus: L.layerGroup(), pick: L.layerGroup() };
       Object.values(this.lyr).forEach(l => l.addTo(this.map));
       this.map.createPane("labels"); this.map.getPane("labels").style.zIndex = 450; this.map.getPane("labels").style.pointerEvents = "none";
       L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}", { maxZoom: 16, pane: "labels" }).addTo(this.map);
@@ -233,10 +250,7 @@
     /* ---------------- step 2: color ---------------- */
     gStyle() {
       const s = this.s, w = el("div", { class: "ctl" });
-      const places = Object.keys(root.PLACES_MEASURES).sort((a, b) => root.PLACES_MEASURES[a].label.localeCompare(root.PLACES_MEASURES[b].label));
-      w.innerHTML = `<label>Color tracts by<select data-k="measure">
-          <optgroup label="Health (CDC PLACES 2025)">${places.map(k => `<option value="${k}" ${k === s.measure ? "selected" : ""}>${esc(root.PLACES_MEASURES[k].label)} (${k})</option>`).join("")}</optgroup>
-          <optgroup label="Population (ACS 2019–2023)">${Object.keys(ACS_SHARES).map(k => `<option value="${k}" ${k === s.measure ? "selected" : ""}>${esc(ACS_SHARES[k].label)} (${k})</option>`).join("")}</optgroup>${this.termOptions()}</select></label>
+      w.innerHTML = `<label>Color tracts by<select data-k="measure">${this.measureOptions(s.measure)}</select></label>
         <div class="two"><label>Classification<select data-k="method">${Object.entries(C.METHODS).map(([k, v]) => `<option value="${k}" ${k === s.method ? "selected" : ""}>${v}</option>`).join("")}</select></label>
         <label>Classes<select data-k="classes">${[3, 4, 5, 6, 7].map(n => `<option ${n === s.classes ? "selected" : ""}>${n}</option>`).join("")}</select></label></div>
         <div class="lbl">Color ramp</div><div class="ramps">${Object.keys(C.RAMPS).map(r => `<button type="button" data-r="${r}" aria-pressed="${r === s.ramp}" aria-label="${r}">${C.rampColors(r, 5).map(c => `<i style="background:${c}"></i>`).join("")}</button>`).join("")}</div>
@@ -246,12 +260,92 @@
       w.querySelector("[data-k=classes]").onchange = e => this.set("classes", +e.target.value);
       w.querySelector("[data-k=legend]").oninput = e => { s.legend = e.target.value; this.renderLegend(); };
       w.querySelectorAll("[data-r]").forEach(b => b.onclick = () => this.set("ramp", b.dataset.r));
+      w.append(this.gOutline());
       return w;
     }
 
-    termOptions() {
-      const keys = (this.opts.termLayers || []).filter(k => TERM[k]), s = this.s;
-      return keys.length ? `<optgroup label="${esc(this.opts.termHeading || "Term Project layers")}">${keys.map(k => `<option value="${k}" ${k === s.measure ? "selected" : ""}>${esc(TERM[k].per ? measureLabel(k) : TERM[k].label)} (${k})</option>`).join("")}</optgroup>` : "";
+    measureGroup(heading, keys, label, selected, excluded) {
+      const options = keys.filter(k => k !== excluded).map(k => `<option value="${k}" ${k === selected ? "selected" : ""}>${esc(label(k))} (${k})</option>`).join("");
+      return options ? optionGroup(heading, options) : "";
+    }
+
+    measureOptions(selected, excluded) {
+      const placesLabel = k => root.PLACES_MEASURES[k].label;
+      const places = Object.keys(root.PLACES_MEASURES).sort((a, b) => placesLabel(a).localeCompare(placesLabel(b)));
+      return this.measureGroup("Health (CDC PLACES 2025)", places, placesLabel, selected, excluded) +
+        this.measureGroup("Population (ACS 2019–2023)", Object.keys(ACS_SHARES), k => ACS_SHARES[k].label, selected, excluded) +
+        this.termOptions(selected, excluded);
+    }
+
+    termOptions(selected, excluded) {
+      const keys = (this.opts.termLayers || []).filter(k => TERM[k]);
+      return this.measureGroup(this.opts.termHeading || "Term Project layers", keys,
+        k => TERM[k].per ? measureLabel(k) : TERM[k].label, selected, excluded);
+    }
+
+    outlineActive() {
+      const { olMeasure, measure } = this.s;
+      return !!olMeasure && olMeasure !== measure && this.sel.some(f => Number.isFinite(f.properties[valueKey(olMeasure)]));
+    }
+
+    outlineName() { return this.s.olLegend || this.defaultOutlineName(); }
+    defaultOutlineName() { return `${measureLabel(this.s.olMeasure)} (outline)`; }
+
+    outlineRows() {
+      const format = fmtFor(this.s.olMeasure);
+      return this.olBr.slice(1).map((high, i) => ({
+        i, shade: this.olPal[i], range: `${format(this.olBr[i])} – ${format(high)}`, shown: !this.s.olHide.includes(i)
+      }));
+    }
+
+    outlineTracts() {
+      const { olMeasure, olMethod, olHide } = this.s, key = valueKey(olMeasure);
+      const tracts = [];
+      this.sel.forEach(f => {
+        const value = f.properties[key];
+        const k = Number.isFinite(value) ? C.classOf(value, this.olBr, olMethod) : -1;
+        if (k >= 0 && !olHide.includes(k)) tracts.push({ f, k });
+      });
+      return tracts.sort((a, b) => a.k - b.k);
+    }
+
+    gOutline() {
+      const s = this.s, active = this.outlineActive();
+      const w = el("fieldset", { class: "olbox" }, `<legend>Outline layer (optional)</legend>
+        <div class="muted small">Want to compare two layers on one map? Tracts keep the colors from "Color tracts by," and the layer you pick here is drawn as tract outlines on top, for example two health outcomes, or a health outcome and a population share.</div>
+        <label>Outline tracts by<select data-k="olMeasure"><option value="">None</option>${this.measureOptions(s.olMeasure, s.measure)}</select></label>
+        ${active ? `<div class="two"><label>Classification<select data-k="olMethod">${Object.entries(C.METHODS).map(([k, v]) => `<option value="${k}" ${k === s.olMethod ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+        <label>Classes<select data-k="olClasses">${[3, 4, 5].map(n => `<option ${n === s.olClasses ? "selected" : ""}>${n}</option>`).join("")}</select></label></div>
+        <div class="lbl">Outline color</div><div class="bcols">${BUF_COLORS.map(([c, n]) => `<button type="button" data-oc="${c}" aria-pressed="${c === s.olColor}"><i style="border-color:${c}"></i>${n}</button>`).join("")}</div>
+        <div class="lbl">Outline these classes</div>
+        ${this.outlineRows().map(row => `<label class="check"><input type="checkbox" data-olc="${row.i}" ${row.shown ? "checked" : ""}> <span>${this.outlineSwatch(row)}${row.range}</span></label>`).join("")}
+        <label>Outline name (shows in the legend)<input type="text" data-k="olLegend" value="${esc(s.olLegend)}" placeholder="${esc(this.defaultOutlineName())}"></label>
+        <label>Outline note (optional, prints under the outline in the legend)
+          <textarea data-k="olNote" rows="2" maxlength="240" placeholder="Example: Only the highest class is outlined. These are the tracts with the highest percentages of residents 65 and older.">${esc(s.olNote)}</textarea></label>` : ""}`);
+      w.querySelector("[data-k=olMeasure]").onchange = e => this.set("olMeasure", e.target.value);
+      if (active) {
+        w.querySelector("[data-k=olMethod]").onchange = e => this.set("olMethod", e.target.value);
+        w.querySelector("[data-k=olClasses]").onchange = e => this.set("olClasses", +e.target.value);
+        w.querySelector("[data-k=olLegend]").oninput = e => { s.olLegend = e.target.value; this.renderLegend(); };
+        w.querySelector("[data-k=olNote]").oninput = e => { s.olNote = e.target.value; this.renderLegend(); };
+        w.querySelectorAll("[data-oc]").forEach(b => b.onclick = () => this.set("olColor", b.dataset.oc));
+        w.querySelectorAll("[data-olc]").forEach(c => c.onchange = () => {
+          const i = +c.dataset.olc;
+          this.set("olHide", c.checked ? s.olHide.filter(k => k !== i) : [...s.olHide, i]);
+        });
+      }
+      return w;
+    }
+
+    outlineSwatch(row) { return `<i class="sw ol" style="border-color:${row.shade}"></i>`; }
+
+    outlineLegendRows() {
+      const rows = this.outlineRows(), shown = rows.filter(row => row.shown);
+      return {
+        shown,
+        note: C.outlineNote(C.METHODS[this.s.olMethod], rows.length, rows.length - shown.length),
+        caption: C.outlineCaption(this.s.olNote)
+      };
     }
 
     /* ---------------- step 3: condition ---------------- */
@@ -309,8 +403,8 @@
       const key = s.towns.join("|");
       if (this.routeTownsKey !== key) { this.routeTownsKey = key; this.routeTownsMap = C.routeTowns(this.data.routes, this.sel, s.towns); }
       const byTown = this.routeTownsMap, inTowns = this.routeNames.filter(r => byTown[r]), elsewhere = this.routeNames.filter(r => !byTown[r]);
-      return (inTowns.length ? `<optgroup label="In ${esc(C.townsPhrase(s.towns))}">${inTowns.map(r => option(r, `${esc(r)} · ${esc(byTown[r].join(" and "))}`)).join("")}</optgroup>` : "") +
-        `<optgroup label="Elsewhere in Massachusetts">${elsewhere.map(r => option(r, esc(r))).join("")}</optgroup>`;
+      return (inTowns.length ? optionGroup(`In ${C.townsPhrase(s.towns)}`, inTowns.map(r => option(r, `${esc(r)} · ${esc(byTown[r].join(" and "))}`)).join("")) : "") +
+        optionGroup("Elsewhere in Massachusetts", elsewhere.map(r => option(r, esc(r))).join(""));
     }
 
     parkPicker() {
@@ -411,12 +505,70 @@
     /* ---------------- step 5: save ---------------- */
     gSave() {
       const s = this.s, w = el("div", { class: "ctl" });
-      w.innerHTML = `<label>Map title (what, where, when)<input type="text" data-k="ti" value="${esc(s.title)}" placeholder="${esc(this.defaultTitle())}"></label>
+      const available = this.hasImageCondition(), midterm = this.isMidterm();
+      const conditionNote = "Add a neighborhood condition in step 3 first.";
+      const selected = midterm ? this.imageItem() : this.imageMode();
+      const radio = (value, label) => `<label class="check"><input type="radio" name="imgmode-${this.instanceId}" value="${value}" ${value === selected ? "checked" : ""} ${value === "cond" && !available ? "disabled" : ""}> <span>${label}</span></label>`;
+      const choices = midterm ? MIDTERM_IMAGES.map(([item, label, description]) => radio(item,
+        `<b>${label}</b><br><span class="muted small">${description}${item === "cond" && !available ? `<br>${conditionNote}` : ""}</span>`)).join("") : [
+        radio("all", "Everything on the map"),
+        radio("tracts", 'Census tract colors only <span class="muted">(no roads, parks, health centers, stores, buffers or outlines)</span>'),
+        radio("cond", `Neighborhood condition and its buffer only <span class="muted">${available ? "(tract colors left out; tracts drawn as outlines)" : conditionNote}</span>`)
+      ].join("");
+      w.innerHTML = `<label data-k="title"></label>
+        <fieldset class="imgmode">
+          <legend>${midterm ? "Which midterm image are you saving?" : "What goes in the saved image"}</legend>
+          ${choices}
+          <div class="muted small">The map on your screen does not change. This only changes the image you save.</div>
+        </fieldset>
         <div class="row"><button class="btn" type="button" data-k="save">Save map image</button><button class="btn ghost" type="button" data-k="link">Copy link</button></div><div class="linkout" aria-live="polite"></div>`;
-      w.querySelector("[data-k=ti]").oninput = e => { s.title = e.target.value; };
-      w.querySelector("[data-k=save]").onclick = () => this.team ? this.previewImage() : this.saveImage();
+      const title = w.querySelector("[data-k=title]");
+      const renderTitle = () => {
+        const item = midterm ? this.imageItem() : null, key = this.imageMode() === "cond" ? "condTitle" : "title";
+        title.innerHTML = `Map title (what, where, when)<input type="text" data-k="ti" value="${esc(this.customImageTitle())}" placeholder="${esc(this.defaultImageTitle())}">`;
+        title.querySelector("input").oninput = e => {
+          if (midterm) s.imgTitles = { ...s.imgTitles, [item]: e.target.value };
+          else s[key] = e.target.value;
+        };
+      };
+      renderTitle();
+      w.querySelectorAll(".imgmode input").forEach(input => input.onchange = () => {
+        s[midterm ? "imgItem" : "imgMode"] = input.value;
+        renderTitle();
+      });
+      w.querySelector("[data-k=save]").onclick = () => this.team || midterm || this.imageMode() !== "all" ? this.previewImage() : this.saveImage();
       w.querySelector("[data-k=link]").onclick = () => this.copyLink(w.querySelector(".linkout"));
       return w;
+    }
+
+    hasImageCondition() {
+      return this.team ? ["parks", "routes", "chcs", "stores"].some(key => this.groupShown(key)) : this.cond.length > 0;
+    }
+
+    isMidterm() { return !this.team && this.s.tab === "midterm"; }
+
+    imageItem() {
+      const item = this.s.imgItem;
+      if (item === "cond" && !this.hasImageCondition()) return "overlay";
+      return MIDTERM_IMAGES.some(([key]) => key === item) ? item : "overlay";
+    }
+
+    imageMode() {
+      const mode = this.isMidterm() ? MIDTERM_IMAGES.find(([item]) => item === this.imageItem())[3] : this.s.imgMode;
+      if (mode === "tracts" || (mode === "cond" && this.hasImageCondition())) return mode;
+      return "all";
+    }
+
+    imageFill() {
+      const s = this.s;
+      if (this.isMidterm() && C.shareImageFrom(this.imageItem(), s.measure, s.olMeasure, this.outlineActive(), Object.keys(ACS_SHARES)) === "outline") {
+        return {
+          measure: s.olMeasure, method: s.olMethod,
+          legend: s.olLegend ? s.olLegend.replace(/\s*\(outline\)\s*$/, "") : measureLabel(s.olMeasure),
+          br: this.olBr, pal: C.rampColors(s.ramp, Math.max(1, this.olBr.length - 1))
+        };
+      }
+      return { measure: s.measure, method: s.method, legend: s.legend, br: this.br, pal: this.pal };
     }
 
     link() { return `${location.origin}${location.pathname}#${C.encodeState(this.s)}`; }
@@ -431,13 +583,36 @@
     condLabel() {
       const s = this.s;
       if (s.condType === "none" && !this.team) return "";
-      if (s.condType === "chcs") return "Community health centers";
+      if (s.condType === "chcs") return CHC_LABEL;
       if (s.condType === "routes" || this.team) return s.routeMode === "name" ? (s.routeNames.join(" and ") || "Major routes") : `Route ${s.rtNumber} (ADMIN_TYPE ${s.adminType})`;
       return `Open space${s.access === "any" ? "" : ", PUB_ACCESS " + s.access}${s.minAcres ? `, ${s.minAcres}+ acres` : ""}`;
     }
     condName() { return this.s.condName || this.condLabel(); }
     bufName() { return this.s.bufName || `${this.s.miles}-mile buffer`; }
-    defaultTitle() { const m = this.s.measure; return `${TERM[m] ? TERM[m].label : measureLabel(m).replace(/, %$/, "")} by census tract${this.s.towns.length ? ", " + this.s.towns.join(" and ") : ", Massachusetts"}, ${TERM[m] ? TERM[m].year : 2023}`; }
+    defaultTitle() { const { measure: m } = this.imageFill(); return `${TERM[m] ? TERM[m].label : measureLabel(m).replace(/, %$/, "")} by census tract${this.s.towns.length ? ", " + this.s.towns.join(" and ") : ", Massachusetts"}, ${TERM[m] ? TERM[m].year : 2023}`; }
+
+    defaultCondTitle() {
+      const s = this.s;
+      if (!this.team) return C.condOnlyTitle(this.condName(), [s.miles], s.towns);
+      const names = [];
+      if (s.show.includes("parks")) names.push(PARKS_LABEL);
+      if (s.show.includes("routes")) names.push(this.condLabel());
+      if (s.show.includes("chcs")) names.push(CHC_LABEL);
+      (this.opts.stores || []).filter(store => s.show.includes(store.key)).forEach(store => names.push(store.label));
+      return C.condOnlyTitle(names.join(" and "), this.pair.map(b => b.miles), s.towns);
+    }
+
+    customImageTitle() {
+      if (this.isMidterm()) return this.s.imgTitles?.[this.imageItem()];
+      return this.imageMode() === "cond" ? this.s.condTitle : this.s.title;
+    }
+
+    defaultImageTitle() {
+      const condition = this.isMidterm() ? this.imageItem() === "cond" : this.imageMode() === "cond";
+      return condition ? this.defaultCondTitle() : this.defaultTitle();
+    }
+
+    imageTitle() { return this.customImageTitle() || this.defaultImageTitle(); }
 
     /* ---------------- drawing ---------------- */
     async update(refit) {
@@ -445,6 +620,8 @@
       this.sel = s.towns.length ? this.data.tracts.filter(f => s.towns.includes(f.properties.City_Town)) : this.data.tracts;
       this.br = C.breaks(this.sel.map(f => f.properties[valueKey(s.measure)]), s.method, s.classes);
       this.pal = C.rampColors(s.ramp, Math.max(1, this.br.length - 1));
+      this.olBr = this.outlineActive() ? C.breaks(this.sel.map(f => f.properties[valueKey(s.olMeasure)]), s.olMethod, s.olClasses) : [];
+      if (this.olBr.length) this.olPal = C.outlineShades(s.olColor, Math.max(1, this.olBr.length - 1));
       if (this.team) return this.updateTeam(refit, token);
       this.cond = []; this.bufs = []; this.parkList = []; this.offParks = []; this.centerList = []; this.offCenters = [];
       if (s.condType === "routes") {
@@ -591,6 +768,10 @@
           if (this.opts.pickRows) l.on("click", () => this.pickTract(f.properties.TractFIPS, "map"));
         }
       }).addTo(this.lyr.tracts);
+      if (this.outlineActive()) this.outlineTracts().forEach(({ f, k }) => {
+        L.geoJSON(f, { pane: "outline", renderer: this.olRenderer, interactive: false,
+          style: { fill: false, weight: 3.5, color: this.olPal[k] } }).addTo(this.lyr.outline);
+      });
       const parkTip = f => `<b>${esc(f.properties.SITE_NAME || "Unnamed open space")}</b>, ${esc(f.properties.Town)} · ${fmt(f.properties.GIS_ACRES)} acres<br><span class="muted">Click for options</span>`;
       const parkPop = (f, on) => `<div class="pp"><div class="pph">${esc(f.properties.SITE_NAME || "Unnamed open space")}</div><div class="muted small">${esc(f.properties.Town)} · ${fmt(f.properties.GIS_ACRES)} acres · PUB_ACCESS ${esc(f.properties.PUB_ACCESS)}</div>
         <div class="row" style="margin-top:6px"><button class="btn" type="button" data-zoom="${f.properties.id}">Zoom in on this park</button><button class="btn ghost" type="button" data-tog="${f.properties.id}">${this.team ? (on ? "Switch it off" : "Switch it on") : (on ? "Switch off its buffer" : "Buffer it again")}</button></div>${this.team && s.clip && f.properties.acresInside != null ? `<div class="small"><b>${Number(f.properties.acresInside).toFixed(2)}</b> acres inside your towns</div>` : ""}</div>`;
@@ -676,7 +857,10 @@
       this.pair.filter(p => p.union).forEach(p => L.geoJSON(p.union, { ...options, style: { color: p.color, weight: 2.4, fill: false } }).addTo(this.lyr.pair));
     }
 
-    applyView() { ["overlay", "buffers"].forEach(pane => { this.map.getPane(pane).style.opacity = this.peek ? 0 : this.viewAlpha; }); }
+    applyView() {
+      ["overlay", "buffers"].forEach(pane => { this.map.getPane(pane).style.opacity = this.peek ? 0 : this.viewAlpha; });
+      this.map.getPane("outline").style.opacity = this.peek ? 0 : 1;
+    }
 
     renderInset() {
       const s = this.s;
@@ -717,31 +901,40 @@
     tractPopup(f) {
       const p = f.properties, s = this.s, ci = ciKey(s.measure) && p[ciKey(s.measure)];
       const inBuf = this.team ? this.pair.map(b => `<div>${esc(b.label[0].toUpperCase() + b.label.slice(1))} buffer: <b>${this.touchBy[b.key].has(p.TractFIPS) ? `touches${this.shares && this.shares[p.TractFIPS] ? `, ${esc(C.sharePercent(this.shares[p.TractFIPS][b.key]))} of its land` : ""}` : "does not touch"}</b></div>`).join("") : this.bufs.length ? `<div>${esc(this.bufName())}: <b>${this.touch.has(p.TractFIPS) ? "touches" : "does not touch"}</b></div>` : "";
+      const outline = this.outlineActive() ? `<div class="small">${esc(measureLabel(s.olMeasure))}: <b>${fmtFor(s.olMeasure)(p[valueKey(s.olMeasure)])} ${esc(unitOf(s.olMeasure))}</b></div>` : "";
       return `<div class="pp"><div class="pph">${esc(p.NAMELSAD)}, ${esc(p.City_Town)}</div><div class="muted small">TractFIPS ${esc(p.TractFIPS)}</div>
         <div class="ppv">${fmtFor(s.measure)(p[valueKey(s.measure)])}<span>${unitOf(s.measure) === "year" ? "" : unitOf(s.measure) === "%" ? "%" : " " + esc(unitOf(s.measure))}</span></div><div class="small">${esc(measureLabel(s.measure))}</div>
-        ${ci ? `<div class="small">95% confidence interval: <b>${esc(ci)}</b></div>` : rangeField(s.measure) ? termRangeLine(s.measure, p) : ""}${inBuf}</div>`;
+        ${ci ? `<div class="small">95% confidence interval: <b>${esc(ci)}</b></div>` : rangeField(s.measure) ? termRangeLine(s.measure, p) : ""}${outline}${inBuf}</div>`;
     }
 
     renderLegend() {
       const s = this.s, br = this.br;
+      const fill = `<div class="lt">${esc(s.legend)}</div>` +
+        br.slice(1).map((v, i) => `<div><i class="sw" style="background:${this.pal[i]}"></i>${fmtFor(s.measure)(br[i])} – ${fmtFor(s.measure)(v)}</div>`).join("");
+      const fillNote = `<div class="lsrc">${C.METHODS[s.method]}, ${Math.max(0, br.length - 1)} classes</div>`;
+      let outline = "";
+      if (this.outlineActive()) {
+        const { shown, note, caption } = this.outlineLegendRows();
+        outline = `<div class="lt">${esc(this.outlineName())}</div>` +
+          shown.map(row => `<div>${this.outlineSwatch(row)}${row.range}</div>`).join("") +
+          `<div class="lsrc">${esc(note)}</div>` + (caption ? `<div class="lnote">${esc(caption)}</div>` : "");
+      }
       if (this.team) {
         const rows = [];
-        if (s.show.includes("parks")) rows.push(`<div><i class="sw pk"></i>Parks and open space${s.clip && this.townLines.length ? `, clipped to ${esc(s.towns.join(" and "))}` : ""}</div>`);
+        if (s.show.includes("parks")) rows.push(`<div><i class="sw pk"></i>${PARKS_LABEL}${s.clip && this.townLines.length ? `, clipped to ${esc(s.towns.join(" and "))}` : ""}</div>`);
         if (s.clip && this.townLines.length) rows.push('<div><i class="sw tl"></i>Town line</div>');
         if (s.show.includes("routes")) rows.push(`<div><i class="sw rd"></i>${esc(this.condLabel())}</div>`);
-        if (s.show.includes("chcs")) rows.push('<div><i class="sw hc"></i>Community health centers</div>');
+        if (s.show.includes("chcs")) rows.push(`<div><i class="sw hc"></i>${CHC_LABEL}</div>`);
         (this.opts.stores || []).filter(store => s.show.includes(store.key)).forEach(store => rows.push(`<div><i class="sw dot" style="background:${STORE_COLORS[store.key]}"></i>${esc(store.label)}</div>`));
         if ((this.opts.stores || []).filter(store => s.show.includes(store.key)).length >= 2) rows.push('<div><svg class="sw split" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 0 A6 6 0 0 0 6 12 Z" fill="#c62828"/><path d="M6 0 A6 6 0 0 1 6 12 Z" fill="#f9a825"/></svg>A store on two or more of these lists</div>');
         this.pair.forEach(b => rows.push(`<div><i class="sw ln" style="border-color:${b.color};background:${tint(b.color)}"></i>${b.miles}-mile buffer, ${esc(b.label)}</div>`));
         if (this.pair.length === 2) rows.push('<div><i class="sw both"></i>Inside both buffers</div>');
-        this.legendEl.innerHTML = `<div class="lt">${esc(s.legend)}</div>` + br.slice(1).map((v, i) => `<div><i class="sw" style="background:${this.pal[i]}"></i>${fmtFor(s.measure)(br[i])} – ${fmtFor(s.measure)(v)}</div>`).join("") + rows.join("") + `<div class="lsrc">${C.METHODS[s.method]}, ${Math.max(0, br.length - 1)} classes</div>`;
+        this.legendEl.innerHTML = fill + (outline ? fillNote + outline + rows.join("") : rows.join("") + fillNote);
         return;
       }
-      this.legendEl.innerHTML = `<div class="lt">${esc(s.legend)}</div>` +
-        br.slice(1).map((v, i) => `<div><i class="sw" style="background:${this.pal[i]}"></i>${fmtFor(s.measure)(br[i])} – ${fmtFor(s.measure)(v)}</div>`).join("") +
-        (this.bufs.length ? `<div><i class="sw ln" style="border-color:${s.bufColor}"></i>${esc(this.bufName())}</div>` : "") +
-        (this.cond.length ? `<div><i class="sw ${s.condType === "routes" ? "rd" : s.condType === "chcs" ? "hc" : "pk"}"></i>${esc(this.condName())}</div>` : "") +
-        `<div class="lsrc">${C.METHODS[s.method]}, ${Math.max(0, br.length - 1)} classes</div>`;
+      const overlays = (this.bufs.length ? `<div><i class="sw ln" style="border-color:${s.bufColor}"></i>${esc(this.bufName())}</div>` : "") +
+        (this.cond.length ? `<div><i class="sw ${s.condType === "routes" ? "rd" : s.condType === "chcs" ? "hc" : "pk"}"></i>${esc(this.condName())}</div>` : "");
+      this.legendEl.innerHTML = fill + (outline ? fillNote + outline + overlays : overlays + fillNote);
     }
 
     /** What the buffers hold in each town, for the card above the map: [{ town, green, rows }]. A row is
@@ -863,17 +1056,26 @@
       const s = this.s, rq = String(s.rq || "").trim(), rqText = rq ? `Research question: ${rq}` : "";
       const rqLines = rq ? lines(document.createElement("canvas").getContext("2d"), rqText, 1050, `italic 17px -apple-system, "Helvetica Neue", Arial, sans-serif`) : [];
       const dy = rqLines.length ? rqLines.length * 22 + 8 : 0;
-      const insetHeight = this.insetOff ? 0 : 252;
+      const { measure, method, legend, br, pal } = this.imageFill();
+      const mode = this.imageMode(), co = mode === "cond", tractsOnly = mode === "tracts";
+      const outline = mode === "all" && this.outlineActive() ? this.outlineLegendRows() : null;
+      const insetOff = this.insetOff || co || tractsOnly;
+      const focusGroup = tractsOnly ? [] : this.focusGroup;
+      const insetHeight = insetOff ? 0 : 252;
       const font = (w, px) => `${w} ${px}px -apple-system, "Helvetica Neue", Arial, sans-serif`;
       const scratch = document.createElement("canvas").getContext("2d"), legendTop = 100 + dy;
       const wrappedHeight = (text, width, weight, size, lineHeight) => Math.max(0, lines(scratch, text, width, font(weight, size)).length - 1) * lineHeight;
-      let legendHeight = insetHeight + wrappedHeight(s.legend, 290, "bold", 16, 20) + 30 + this.br.slice(1).length * 27 + 32;
+      let legendHeight = co ? 27 : insetHeight + wrappedHeight(legend, 290, "bold", 16, 20) + 30 + br.slice(1).length * 27 + 32;
+      if (outline) {
+        legendHeight += wrappedHeight(this.outlineName(), 290, "bold", 16, 20) + 30 + outline.shown.length * 27 + wrappedHeight(outline.note, 290, "", 13, 17) + 32;
+        if (outline.caption) legendHeight += wrappedHeight(outline.caption, 290, "italic", 14, 18) + 32;
+      }
       const teamRows = [];
-      if (this.team) {
-        if (s.show.includes("parks")) teamRows.push({ kind: "parks", text: `Parks and open space${s.clip && this.townLines.length ? `, clipped to ${s.towns.join(" and ")}` : ""}` });
+      if (this.team && !tractsOnly) {
+        if (s.show.includes("parks")) teamRows.push({ kind: "parks", text: `${PARKS_LABEL}${s.clip && this.townLines.length ? `, clipped to ${s.towns.join(" and ")}` : ""}` });
         if (s.clip && this.townLines.length) teamRows.push({ kind: "town", text: "Town line" });
         if (s.show.includes("routes")) teamRows.push({ kind: "routes", text: this.condLabel() });
-        if (s.show.includes("chcs")) teamRows.push({ kind: "chcs", text: "Community health centers" });
+        if (s.show.includes("chcs")) teamRows.push({ kind: "chcs", text: CHC_LABEL });
         const stores = (this.opts.stores || []).filter(store => s.show.includes(store.key));
         stores.forEach(store => teamRows.push({ kind: "store", color: STORE_COLORS[store.key], text: store.label }));
         if (stores.length >= 2) teamRows.push({ kind: "split", colors: stores.map(store => STORE_COLORS[store.key]), text: "A store on two or more of these lists" });
@@ -881,25 +1083,26 @@
         if (this.pair.length === 2) teamRows.push({ kind: "both", text: "Inside both buffers" });
         teamRows.forEach(row => { legendHeight += wrappedHeight(row.text, 250, "", 15, 19) + 27; });
       }
-      if (!this.team && this.bufs.length) legendHeight += wrappedHeight(this.bufName(), 250, "", 15, 19) + 27;
-      if (!this.team && this.cond.length) legendHeight += wrappedHeight(this.condName(), 250, "", 15, 19) + 27;
-      this.focusGroup.forEach(f => { legendHeight += wrappedHeight(`${f.properties.SITE_NAME || "Unnamed open space"} (${fmt(f.properties.GIS_ACRES)} ac)`, 250, "bold", 15, 19) + 27; });
+      if (!tractsOnly && !this.team && this.bufs.length) legendHeight += wrappedHeight(this.bufName(), 250, "", 15, 19) + 27;
+      if (!tractsOnly && !this.team && this.cond.length) legendHeight += wrappedHeight(this.condName(), 250, "", 15, 19) + 27;
+      focusGroup.forEach(f => { legendHeight += wrappedHeight(`${f.properties.SITE_NAME || "Unnamed open space"} (${fmt(f.properties.GIS_ACRES)} ac)`, 250, "bold", 15, 19) + 27; });
       if (s.towns.length) legendHeight += 27;
       const src = this.data.sources;
-      const sourceValues = this.team ? [src.tracts && src.tracts.source,
+      const sourceValues = tractsOnly ? [] : this.team ? [
         s.show.includes("parks") && src.openspace && src.openspace.source,
         s.show.includes("routes") && src.routes && src.routes.source,
         s.show.includes("chcs") && src.chcs && src.chcs.source,
         ...(this.storeDoc ? C.STORE_TYPES.filter(type => s.show.includes(type)).map(type => this.storeDoc.sources[type]) : []),
         ...(s.clip && this.landDocs ? this.landDocs.map(doc => doc.source) : [])] :
-        ["tracts", this.cond.length ? (s.condType === "routes" ? "routes" : s.condType === "chcs" ? "chcs" : "openspace") : null].filter(Boolean).filter(kk => src[kk]).map(kk => src[kk].source);
-      const srcText = C.sourceLine([TERM[s.measure] && TERM[s.measure].src, ...sourceValues]);
+        [this.cond.length ? (s.condType === "routes" ? "routes" : s.condType === "chcs" ? "chcs" : "openspace") : null].filter(Boolean).filter(kk => src[kk]).map(kk => src[kk].source);
+      const tractSources = co ? [C.condOnlySource()] : [TERM[measure] && TERM[measure].src, outline && TERM[s.olMeasure]?.src, src.tracts && src.tracts.source];
+      const srcText = C.sourceLine([...tractSources, ...sourceValues]);
       const sourceHeight = wrappedHeight(srcText, 1050, "", 13, 18);
-      const W = 1100, H = this.team ? Math.max(760 + dy, legendTop + legendHeight + 80) + sourceHeight : this.insetOff ? 760 + dy : Math.max(760 + dy, legendTop + legendHeight + 80), cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+      const W = 1100, H = this.team || tractsOnly ? Math.max(760 + dy, legendTop + legendHeight + 80) + sourceHeight : insetOff && !outline ? 760 + dy : Math.max(760 + dy, legendTop + legendHeight + 80), cv = document.createElement("canvas"); cv.width = W; cv.height = H;
       const g = cv.getContext("2d");
       g.fillStyle = "#fff"; g.fillRect(0, 0, W, H);
       const box = [24, 74 + dy, 740, 600], fitBox = [box[0], box[1], box[2], box[3] - 104]; // tracts stop above the north arrow and scale
-      const frameFeats = this.focusRings || this.sel;
+      const frameFeats = tractsOnly ? this.sel : this.focusRings || this.sel;
       const bb = turf.bbox(turf.featureCollection(frameFeats));
       const projection = C.fitProjection(bb, fitBox[2], fitBox[3]), sc = projection.sc;
       const P = point => { const [x, y] = projection.project(point); return [fitBox[0] + x, fitBox[1] + y]; };
@@ -912,60 +1115,91 @@
         const t = f.bbox || (f.bbox = turf.bbox(f)); if (t[0] > view[2] || t[2] < view[0] || t[1] > view[3] || t[3] < view[1]) return;
         poly(f.geometry); g.fillStyle = "#e3e6e5"; g.fill("evenodd"); g.strokeStyle = "#fff"; g.lineWidth = 0.8; g.stroke();
       });
-      this.sel.forEach(f => { const c = C.classOf(f.properties[valueKey(s.measure)], this.br, s.method); poly(f.geometry); g.fillStyle = c < 0 ? "#e5e5e5" : this.pal[c]; g.fill("evenodd"); g.strokeStyle = "#fff"; g.lineWidth = 1; g.stroke(); });
-      g.globalAlpha = this.viewAlpha;
+      this.sel.forEach(f => {
+        const c = co ? -1 : C.classOf(f.properties[valueKey(measure)], br, method);
+        poly(f.geometry); g.fillStyle = co ? "#ffffff" : c < 0 ? "#e5e5e5" : pal[c]; g.fill("evenodd");
+        g.strokeStyle = co ? "#4b5552" : "#fff"; g.lineWidth = co ? 1.2 : 1; g.stroke();
+      });
+      if (outline) this.outlineTracts().forEach(({ f, k }) => {
+        g.save(); poly(f.geometry); g.clip("evenodd"); poly(f.geometry);
+        g.strokeStyle = this.olPal[k]; g.lineWidth = 8; g.stroke(); g.restore();
+      });
       let pattern;
-      if (this.team) {
-        const tile = document.createElement("canvas"); tile.width = tile.height = 7;
-        const tg = tile.getContext("2d"); tg.fillStyle = "rgba(255,255,255,.45)"; tg.fillRect(0, 0, 7, 7); tg.fillStyle = "#4a148c"; tg.fillRect(0, 0, 2, 7);
-        pattern = g.createPattern(tile, "repeat"); pattern.setTransform(new DOMMatrix().rotate(45));
+      if (!tractsOnly) {
+        g.globalAlpha = this.viewAlpha;
+        if (this.team) {
+          const tile = document.createElement("canvas"); tile.width = tile.height = 7;
+          const tg = tile.getContext("2d"); tg.fillStyle = "rgba(255,255,255,.45)"; tg.fillRect(0, 0, 7, 7); tg.fillStyle = "#4a148c"; tg.fillRect(0, 0, 2, 7);
+          pattern = g.createPattern(tile, "repeat"); pattern.setTransform(new DOMMatrix().rotate(45));
+        }
+        if (this.team) this.pair.filter(b => b.union).forEach(b => { poly(b.union.geometry); g.globalAlpha = BUF_TINT; g.fillStyle = b.color; g.fill("evenodd"); g.globalAlpha = 1; });
+        if (this.team && this.overlap) { poly(this.overlap.geometry); g.fillStyle = pattern; g.fill("evenodd"); }
+        if (this.team) {
+          g.lineJoin = "round";
+          this.pair.filter(b => b.union).forEach(b => { poly(b.union.geometry); g.strokeStyle = "#fff"; g.lineWidth = 5; g.stroke(); });
+          this.pair.filter(b => b.union).forEach(b => { poly(b.union.geometry); g.strokeStyle = b.color; g.lineWidth = 2.4; g.stroke(); });
+        }
+        this.offParks.forEach(f => { poly(f.geometry); g.fillStyle = "rgba(213,218,215,.9)"; g.fill(); });
+        const sq = (gm, fill) => { const [a, b] = P(gm.coordinates); g.fillStyle = fill; g.fillRect(a - 5, b - 5, 10, 10); g.strokeStyle = "#fff"; g.lineWidth = 1.2; g.strokeRect(a - 5, b - 5, 10, 10); };
+        if (this.team) {
+          this.parks.forEach(f => { poly(f.geometry); g.fillStyle = "rgba(124,184,127,.75)"; g.fill("evenodd"); });
+          this.townLines.forEach(gm => { poly(gm); g.setLineDash([4, 3]); g.strokeStyle = "#1d2522"; g.lineWidth = 1.2; g.stroke(); g.setLineDash([]); });
+          this.routes.forEach(f => { line(f.geometry); g.strokeStyle = "#2b2b2b"; g.lineWidth = 3; g.stroke(); });
+          this.offCenters.forEach(f => sq(f.geometry, "#8a948f"));
+          this.centers.forEach(f => sq(f.geometry, CHC_COLOR));
+          this.places.forEach(f => {
+            const [a, b] = P(f.geometry.coordinates), colors = C.placeTypes(f, s.show).map(type => STORE_COLORS[type]);
+            g.beginPath(); g.arc(a, b, 7.6, 0, 2 * Math.PI); g.fillStyle = "#fff"; g.fill();
+            colors.forEach((color, i) => { g.beginPath(); g.moveTo(a, b); g.arc(a, b, 6, -Math.PI / 2 + i * 2 * Math.PI / colors.length, -Math.PI / 2 + (i + 1) * 2 * Math.PI / colors.length); g.closePath(); g.fillStyle = color; g.fill(); });
+            g.beginPath(); g.arc(a, b, 6, 0, 2 * Math.PI); g.strokeStyle = "#1d2522"; g.lineWidth = 1; g.stroke();
+          });
+        } else {
+          this.offCenters.forEach(f => sq(f.geometry, "#8a948f"));
+          this.cond.forEach(f => { if (f.geometry.type === "Point") sq(f.geometry, CHC_COLOR); else if (f.geometry.type.includes("Line")) { line(f.geometry); g.strokeStyle = "#2b2b2b"; g.lineWidth = 3; g.stroke(); } else { poly(f.geometry); g.fillStyle = "rgba(124,184,127,.75)"; g.fill(); } });
+          this.bufs.forEach(b => { poly(b.geometry); g.strokeStyle = s.bufColor; g.lineWidth = 1.6; g.globalAlpha = this.viewAlpha * (this.focusRings ? 0.25 : 1); g.stroke(); g.globalAlpha = this.viewAlpha; });
+        }
       }
-      if (this.team) this.pair.filter(b => b.union).forEach(b => { poly(b.union.geometry); g.globalAlpha = BUF_TINT; g.fillStyle = b.color; g.fill("evenodd"); g.globalAlpha = 1; });
-      if (this.team && this.overlap) { poly(this.overlap.geometry); g.fillStyle = pattern; g.fill("evenodd"); }
-      if (this.team) {
-        g.lineJoin = "round";
-        this.pair.filter(b => b.union).forEach(b => { poly(b.union.geometry); g.strokeStyle = "#fff"; g.lineWidth = 5; g.stroke(); });
-        this.pair.filter(b => b.union).forEach(b => { poly(b.union.geometry); g.strokeStyle = b.color; g.lineWidth = 2.4; g.stroke(); });
-      }
-      this.offParks.forEach(f => { poly(f.geometry); g.fillStyle = "rgba(213,218,215,.9)"; g.fill(); });
-      const sq = (gm, fill) => { const [a, b] = P(gm.coordinates); g.fillStyle = fill; g.fillRect(a - 5, b - 5, 10, 10); g.strokeStyle = "#fff"; g.lineWidth = 1.2; g.strokeRect(a - 5, b - 5, 10, 10); };
-      if (this.team) {
-        this.parks.forEach(f => { poly(f.geometry); g.fillStyle = "rgba(124,184,127,.75)"; g.fill("evenodd"); });
-        this.townLines.forEach(gm => { poly(gm); g.setLineDash([4, 3]); g.strokeStyle = "#1d2522"; g.lineWidth = 1.2; g.stroke(); g.setLineDash([]); });
-        this.routes.forEach(f => { line(f.geometry); g.strokeStyle = "#2b2b2b"; g.lineWidth = 3; g.stroke(); });
-        this.offCenters.forEach(f => sq(f.geometry, "#8a948f"));
-        this.centers.forEach(f => sq(f.geometry, CHC_COLOR));
-        this.places.forEach(f => {
-          const [a, b] = P(f.geometry.coordinates), colors = C.placeTypes(f, s.show).map(type => STORE_COLORS[type]);
-          g.beginPath(); g.arc(a, b, 7.6, 0, 2 * Math.PI); g.fillStyle = "#fff"; g.fill();
-          colors.forEach((color, i) => { g.beginPath(); g.moveTo(a, b); g.arc(a, b, 6, -Math.PI / 2 + i * 2 * Math.PI / colors.length, -Math.PI / 2 + (i + 1) * 2 * Math.PI / colors.length); g.closePath(); g.fillStyle = color; g.fill(); });
-          g.beginPath(); g.arc(a, b, 6, 0, 2 * Math.PI); g.strokeStyle = "#1d2522"; g.lineWidth = 1; g.stroke();
-        });
-      } else {
-      this.offCenters.forEach(f => sq(f.geometry, "#8a948f"));
-      this.cond.forEach(f => { if (f.geometry.type === "Point") sq(f.geometry, CHC_COLOR); else if (f.geometry.type.includes("Line")) { line(f.geometry); g.strokeStyle = "#2b2b2b"; g.lineWidth = 3; g.stroke(); } else { poly(f.geometry); g.fillStyle = "rgba(124,184,127,.75)"; g.fill(); } });
-      this.bufs.forEach(b => { poly(b.geometry); g.strokeStyle = s.bufColor; g.lineWidth = 1.6; g.globalAlpha = this.viewAlpha * (this.focusRings ? 0.25 : 1); g.stroke(); g.globalAlpha = this.viewAlpha; });
-      }
-      this.focusGroup.forEach((f, i) => { poly(f.geometry); g.fillStyle = FOCUS_COLS[i] + "59"; g.fill(); g.strokeStyle = FOCUS_COLS[i]; g.lineWidth = 3; g.stroke();
+      focusGroup.forEach((f, i) => { poly(f.geometry); g.fillStyle = FOCUS_COLS[i] + "59"; g.fill(); g.strokeStyle = FOCUS_COLS[i]; g.lineWidth = 3; g.stroke();
         poly(this.focusRings[i].geometry); g.setLineDash(i % 3 === 0 ? [] : i % 3 === 1 ? [10, 6] : [3, 5]); g.stroke(); g.setLineDash([]); });
       g.restore(); g.globalAlpha = 1; g.strokeStyle = "#b8bfbc"; g.lineWidth = 1; g.strokeRect(...box);
       // title
-      g.fillStyle = "#1d2522"; g.font = font("bold", 24); wrap(g, s.title || this.defaultTitle(), 24, 44, 1050, 28);
+      g.fillStyle = "#1d2522"; g.font = font("bold", 24); wrap(g, this.imageTitle(), 24, 44, 1050, 28);
       if (rqLines.length) { g.font = font("italic", 17); g.fillStyle = "#12302d"; rqLines.forEach((ln, i) => g.fillText(ln, 24, 70 + i * 22)); }
       // legend
       let x = 790, y = 100 + dy;
-      if (!this.insetOff) {
+      if (!insetOff) {
         g.fillStyle = "#1d2522"; g.font = font("bold", 13); g.fillText("Census tract colors only", x, y);
         const top = y + 10, project = C.fitProjection(turf.bbox(turf.featureCollection(this.sel)), 290, 210).project;
         g.fillStyle = "#eef0ef"; g.fillRect(x, top, 290, 210);
-        this.sel.forEach(f => { const c = C.classOf(f.properties[valueKey(s.measure)], this.br, s.method);
+        this.sel.forEach(f => { const c = C.classOf(f.properties[valueKey(measure)], br, method);
           const path = new Path2D(C.pathFor(f.geometry, point => { const [a, b] = project(point); return [x + a, top + b]; }));
-          g.fillStyle = c < 0 ? "#e5e5e5" : this.pal[c]; g.fill(path, "evenodd"); g.strokeStyle = "#fff"; g.lineWidth = 0.6; g.stroke(path); });
+          g.fillStyle = c < 0 ? "#e5e5e5" : pal[c]; g.fill(path, "evenodd"); g.strokeStyle = "#fff"; g.lineWidth = 0.6; g.stroke(path); });
         y += insetHeight;
       }
-      g.fillStyle = "#1d2522"; g.font = font("bold", 16); y = wrap(g, s.legend, x, y, 290, 20) + 30; g.font = font("", 15);
-      this.br.slice(1).forEach((v, i) => { g.fillStyle = this.pal[i]; g.fillRect(x, y - 14, 26, 18); g.strokeStyle = "#aaa"; g.strokeRect(x, y - 14, 26, 18); g.fillStyle = "#1d2522"; g.fillText(`${fmtFor(s.measure)(this.br[i])} – ${fmtFor(s.measure)(v)}`, x + 36, y); y += 27; });
-      g.fillStyle = "#555"; g.font = font("", 13); g.fillText(`${C.METHODS[s.method]}, ${Math.max(0, this.br.length - 1)} classes`, x, y); y += 32; g.font = font("", 15);
+      if (co) {
+        g.fillStyle = "#ffffff"; g.fillRect(x, y - 14, 26, 18);
+        g.strokeStyle = "#4b5552"; g.lineWidth = 1.2; g.strokeRect(x, y - 14, 26, 18);
+        g.fillStyle = "#1d2522"; g.font = font("", 15); g.fillText("Census tract", x + 36, y); y += 27;
+      } else {
+        g.fillStyle = "#1d2522"; g.font = font("bold", 16); y = wrap(g, legend, x, y, 290, 20) + 30; g.font = font("", 15);
+        br.slice(1).forEach((v, i) => { g.fillStyle = pal[i]; g.fillRect(x, y - 14, 26, 18); g.strokeStyle = "#aaa"; g.strokeRect(x, y - 14, 26, 18); g.fillStyle = "#1d2522"; g.fillText(`${fmtFor(measure)(br[i])} – ${fmtFor(measure)(v)}`, x + 36, y); y += 27; });
+        g.fillStyle = "#555"; g.font = font("", 13); g.fillText(`${C.METHODS[method]}, ${Math.max(0, br.length - 1)} classes`, x, y); y += 32; g.font = font("", 15);
+      }
+      if (outline) {
+        g.fillStyle = "#1d2522"; g.font = font("bold", 16);
+        y = wrap(g, this.outlineName(), x, y, 290, 20) + 30; g.font = font("", 15);
+        outline.shown.forEach(row => {
+          g.fillStyle = "#fff"; g.fillRect(x, y - 14, 26, 18);
+          g.strokeStyle = row.shade; g.lineWidth = 3; g.strokeRect(x, y - 14, 26, 18);
+          g.fillStyle = "#1d2522"; g.fillText(row.range, x + 36, y); y += 27;
+        });
+        g.fillStyle = "#555"; g.font = font("", 13); y = wrap(g, outline.note, x, y, 290, 17) + 32;
+        if (outline.caption) {
+          g.fillStyle = "#1d2522"; g.font = font("italic", 14);
+          y = wrap(g, outline.caption, x, y, 290, 18) + 32;
+        }
+        g.font = font("", 15);
+      }
       if (this.team) teamRows.forEach(row => {
         if (row.kind === "parks") { g.fillStyle = "rgba(124,184,127,.75)"; g.fillRect(x, y - 14, 26, 18); }
         if (row.kind === "town" || row.kind === "routes") { g.strokeStyle = row.kind === "town" ? "#1d2522" : "#2b2b2b"; g.lineWidth = row.kind === "town" ? 1.2 : 3; g.setLineDash(row.kind === "town" ? [4, 3] : []); g.beginPath(); g.moveTo(x, y - 5); g.lineTo(x + 26, y - 5); g.stroke(); g.setLineDash([]); }
@@ -976,12 +1210,12 @@
         if (row.kind === "both") { g.fillStyle = pattern; g.fillRect(x, y - 14, 26, 18); g.strokeStyle = "#aaa"; g.lineWidth = 1; g.strokeRect(x, y - 14, 26, 18); }
         g.fillStyle = "#1d2522"; y = wrap(g, row.text, x + 36, y, 250, 19) + 27;
       });
-      if (!this.team && this.bufs.length) { g.strokeStyle = s.bufColor; g.lineWidth = 2.5; g.strokeRect(x, y - 14, 26, 18); g.fillStyle = "#1d2522"; y = wrap(g, this.bufName(), x + 36, y, 250, 19) + 27; }
-      if (!this.team && this.cond.length) {
+      if (!tractsOnly && !this.team && this.bufs.length) { g.strokeStyle = s.bufColor; g.lineWidth = 2.5; g.strokeRect(x, y - 14, 26, 18); g.fillStyle = "#1d2522"; y = wrap(g, this.bufName(), x + 36, y, 250, 19) + 27; }
+      if (!tractsOnly && !this.team && this.cond.length) {
         if (s.condType === "routes") { g.strokeStyle = "#2b2b2b"; g.lineWidth = 3; g.beginPath(); g.moveTo(x, y - 5); g.lineTo(x + 26, y - 5); g.stroke(); } else if (s.condType === "chcs") { g.fillStyle = CHC_COLOR; g.fillRect(x + 8, y - 10, 10, 10); } else { g.fillStyle = "rgba(124,184,127,.75)"; g.fillRect(x, y - 14, 26, 18); }
         g.fillStyle = "#1d2522"; y = wrap(g, this.condName(), x + 36, y, 250, 19) + 27;
       }
-      this.focusGroup.forEach((f, i) => { g.fillStyle = FOCUS_COLS[i] + "59"; g.fillRect(x, y - 14, 26, 18); g.strokeStyle = FOCUS_COLS[i]; g.lineWidth = 3; g.strokeRect(x, y - 14, 26, 18); g.fillStyle = FOCUS_COLS[i]; g.font = font("bold", 15); y = wrap(g, `${f.properties.SITE_NAME || "Unnamed open space"} (${fmt(f.properties.GIS_ACRES)} ac)`, x + 36, y, 250, 19) + 27; g.font = font("", 15); });
+      focusGroup.forEach((f, i) => { g.fillStyle = FOCUS_COLS[i] + "59"; g.fillRect(x, y - 14, 26, 18); g.strokeStyle = FOCUS_COLS[i]; g.lineWidth = 3; g.strokeRect(x, y - 14, 26, 18); g.fillStyle = FOCUS_COLS[i]; g.font = font("bold", 15); y = wrap(g, `${f.properties.SITE_NAME || "Unnamed open space"} (${fmt(f.properties.GIS_ACRES)} ac)`, x + 36, y, 250, 19) + 27; g.font = font("", 15); });
       if (s.towns.length) { g.fillStyle = "#e3e6e5"; g.fillRect(x, y - 14, 26, 18); g.fillStyle = "#1d2522"; g.fillText("Other towns (not compared)", x + 36, y); y += 27; }
       g.fillStyle = "#1d2522"; g.font = font("", 13);
       // solid north arrow + two-part scale bar, on the map below the tracts
@@ -996,13 +1230,13 @@
       g.fillStyle = "#1d2522"; g.fillRect(sx, sy, bar / 2, 8); g.fillStyle = "#fff"; g.fillRect(sx + bar / 2, sy, bar / 2, 8); g.strokeStyle = "#1d2522"; g.strokeRect(sx, sy, bar, 8);
       g.fillStyle = "#1d2522"; g.font = font("", 13); g.fillText("0", sx, sy + 25); g.fillText(String(mi / 2), sx + bar / 2, sy + 25); g.fillText(`${mi} mi`, sx + bar, sy + 25); g.textAlign = "left";
       // source line
-      g.fillStyle = "#444"; g.font = font("", 13); wrap(g, srcText, 24, H - 60 - (this.team ? sourceHeight : 0), 1050, 18);
+      g.fillStyle = "#444"; g.font = font("", 13); wrap(g, srcText, 24, H - 60 - (this.team || tractsOnly ? sourceHeight : 0), 1050, 18);
       return cv;
     }
 
     /** Team pages (her pick 2026-11-25, Choice 3 A): show the image first; "Save this image" saves exactly what is shown. */
     previewImage() {
-      const cv = this.renderImage(), id = `xp-prev-${explorerCount}`;
+      const cv = this.renderImage(), id = `xp-prev-${this.instanceId}`;
       const d = el("dialog", { class: "xpreview", "aria-labelledby": id });
       d.innerHTML = `<h2 id="${id}">Check your map image before you save it</h2><img alt="Preview of the saved map image" src="${cv.toDataURL("image/png")}"><div class="row"><button class="btn" type="button" data-k="psave">Save this image</button><button class="btn ghost" type="button" data-k="pback">Back to the map</button></div>`;
       d.addEventListener("close", () => d.remove());
@@ -1012,7 +1246,7 @@
     }
 
     saveImage(cv = this.renderImage()) {
-      const name = (this.s.title || this.defaultTitle()).replace(/[^a-z0-9]+/gi, "_").replace(/^_|_$/g, "").slice(0, 80) || "map";
+      const name = this.imageTitle().replace(/[^a-z0-9]+/gi, "_").replace(/^_|_$/g, "").slice(0, 80) || "map";
       cv.toBlob(blob => { const a = el("a", { href: URL.createObjectURL(blob), download: `${name}.png` }); document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000); }, "image/png");
     }
   }
