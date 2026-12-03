@@ -1218,17 +1218,7 @@
       focusGroup.forEach((f, i) => { g.fillStyle = FOCUS_COLS[i] + "59"; g.fillRect(x, y - 14, 26, 18); g.strokeStyle = FOCUS_COLS[i]; g.lineWidth = 3; g.strokeRect(x, y - 14, 26, 18); g.fillStyle = FOCUS_COLS[i]; g.font = font("bold", 15); y = wrap(g, `${f.properties.SITE_NAME || "Unnamed open space"} (${fmt(f.properties.GIS_ACRES)} ac)`, x + 36, y, 250, 19) + 27; g.font = font("", 15); });
       if (s.towns.length) { g.fillStyle = "#e3e6e5"; g.fillRect(x, y - 14, 26, 18); g.fillStyle = "#1d2522"; g.fillText("Other towns (not compared)", x + 36, y); y += 27; }
       g.fillStyle = "#1d2522"; g.font = font("", 13);
-      // solid north arrow + two-part scale bar, on the map below the tracts
-      const pxPerMi = sc / 69.17, steps = [0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 50];
-      const mi = [...steps].reverse().find(d => d * pxPerMi <= 170) || 0.1, bar = mi * pxPerMi;
-      const cw = bar + 100, ch = 72, cx = box[0] + box[2] - cw - 12, cy = box[1] + box[3] - ch - 12;
-      g.fillStyle = "rgba(255,255,255,.94)"; g.strokeStyle = "#b8bfbc"; g.lineWidth = 1; g.beginPath(); g.roundRect(cx, cy, cw, ch, 6); g.fill(); g.stroke();
-      const nx = cx + 24, ny = cy + 46;
-      g.fillStyle = "#1d2522"; g.beginPath(); g.moveTo(nx, ny - 30); g.lineTo(nx - 10, ny); g.lineTo(nx, ny - 7.5); g.lineTo(nx + 10, ny); g.closePath(); g.fill();
-      g.font = font("bold", 11); g.textAlign = "center"; g.fillText("N", nx, ny + 14);
-      const sx = cx + 54, sy = cy + 30;
-      g.fillStyle = "#1d2522"; g.fillRect(sx, sy, bar / 2, 8); g.fillStyle = "#fff"; g.fillRect(sx + bar / 2, sy, bar / 2, 8); g.strokeStyle = "#1d2522"; g.strokeRect(sx, sy, bar, 8);
-      g.fillStyle = "#1d2522"; g.font = font("", 13); g.fillText("0", sx, sy + 25); g.fillText(String(mi / 2), sx + bar / 2, sy + 25); g.fillText(`${mi} mi`, sx + bar, sy + 25); g.textAlign = "left";
+      drawNorthScale(g, box, sc, font);
       // source line
       g.fillStyle = "#444"; g.font = font("", 13); wrap(g, srcText, 24, H - 60 - (this.team || tractsOnly ? sourceHeight : 0), 1050, 18);
       return cv;
@@ -1236,19 +1226,11 @@
 
     /** Team pages (her pick 2026-11-25, Choice 3 A): show the image first; "Save this image" saves exactly what is shown. */
     previewImage() {
-      const cv = this.renderImage(), id = `xp-prev-${this.instanceId}`;
-      const d = el("dialog", { class: "xpreview", "aria-labelledby": id });
-      d.innerHTML = `<h2 id="${id}">Check your map image before you save it</h2><img alt="Preview of the saved map image" src="${cv.toDataURL("image/png")}"><div class="row"><button class="btn" type="button" data-k="psave">Save this image</button><button class="btn ghost" type="button" data-k="pback">Back to the map</button></div>`;
-      d.addEventListener("close", () => d.remove());
-      d.querySelector("[data-k=psave]").onclick = () => { this.saveImage(cv); d.close(); };
-      d.querySelector("[data-k=pback]").onclick = () => d.close();
-      document.body.append(d); d.showModal();
+      previewImage(this.renderImage(), `xp-prev-${this.instanceId}`, "Check your map image before you save it",
+        "Preview of the saved map image", cv => this.saveImage(cv));
     }
 
-    saveImage(cv = this.renderImage()) {
-      const name = this.imageTitle().replace(/[^a-z0-9]+/gi, "_").replace(/^_|_$/g, "").slice(0, 80) || "map";
-      cv.toBlob(blob => { const a = el("a", { href: URL.createObjectURL(blob), download: `${name}.png` }); document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000); }, "image/png");
-    }
+    saveImage(cv = this.renderImage()) { saveImage(cv, this.imageTitle()); }
   }
 
   /** "CHELSEA" → "Chelsea", "EAST BOSTON" → "East Boston" (MassGIS writes towns in capitals). */
@@ -1258,6 +1240,36 @@
   function lines(g, text, w, f) { g.font = f; const out = []; let line = ""; for (const word of String(text).split(" ")) { const t = line ? line + " " + word : word; if (g.measureText(t).width > w && line) { out.push(line); line = word; } else line = t; } if (line) out.push(line); return out; }
 
   function wrap(g, text, x, y, w, lh) { let line = ""; for (const word of String(text).split(" ")) { const t = line ? line + " " + word : word; if (g.measureText(t).width > w && line) { g.fillText(line, x, y); y += lh; line = word; } else line = t; } g.fillText(line, x, y); return y; }
+
+  function drawNorthScale(g, box, sc, font) {
+    // solid north arrow + two-part scale bar, on the map below the tracts
+    const pxPerMi = sc / 69.17, steps = [0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 50];
+    const mi = [...steps].reverse().find(d => d * pxPerMi <= 170) || 0.1, bar = mi * pxPerMi;
+    const cw = bar + 100, ch = 72, cx = box[0] + box[2] - cw - 12, cy = box[1] + box[3] - ch - 12;
+    g.fillStyle = "rgba(255,255,255,.94)"; g.strokeStyle = "#b8bfbc"; g.lineWidth = 1; g.beginPath(); g.roundRect(cx, cy, cw, ch, 6); g.fill(); g.stroke();
+    const nx = cx + 24, ny = cy + 46;
+    g.fillStyle = "#1d2522"; g.beginPath(); g.moveTo(nx, ny - 30); g.lineTo(nx - 10, ny); g.lineTo(nx, ny - 7.5); g.lineTo(nx + 10, ny); g.closePath(); g.fill();
+    g.font = font("bold", 11); g.textAlign = "center"; g.fillText("N", nx, ny + 14);
+    const sx = cx + 54, sy = cy + 30;
+    g.fillStyle = "#1d2522"; g.fillRect(sx, sy, bar / 2, 8); g.fillStyle = "#fff"; g.fillRect(sx + bar / 2, sy, bar / 2, 8); g.strokeStyle = "#1d2522"; g.strokeRect(sx, sy, bar, 8);
+    g.fillStyle = "#1d2522"; g.font = font("", 13); g.fillText("0", sx, sy + 25); g.fillText(String(mi / 2), sx + bar / 2, sy + 25); g.fillText(`${mi} mi`, sx + bar, sy + 25); g.textAlign = "left";
+  }
+
+  function previewImage(cv, id, title, alt, save) {
+    const d = el("dialog", { class: "xpreview", "aria-labelledby": id });
+    d.innerHTML = `<h2 id="${id}">${title}</h2><img alt="${alt}" src="${cv.toDataURL("image/png")}"><div class="row"><button class="btn" type="button" data-k="psave">Save this image</button><button class="btn ghost" type="button" data-k="pback">Back to the map</button></div>`;
+    d.addEventListener("close", () => d.remove());
+    d.querySelector("[data-k=psave]").onclick = () => { save(cv); d.close(); };
+    d.querySelector("[data-k=pback]").onclick = () => d.close();
+    document.body.append(d); d.showModal();
+  }
+
+  function saveImage(cv, title) {
+    const name = title.replace(/[^a-z0-9]+/gi, "_").replace(/^_|_$/g, "").slice(0, 80) || "map";
+    cv.toBlob(blob => { const a = el("a", { href: URL.createObjectURL(blob), download: `${name}.png` }); document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000); }, "image/png");
+  }
+
+  root.ExplorerImage = { lines, drawNorthScale, previewImage, saveImage };
 
   /** Add a question file's layers ({ key: {label, unit, src, decimals, year} }) to the explorer's labels. */
   Explorer.registerLayers = fields => Object.assign(TERM, fields);

@@ -239,19 +239,26 @@ select[multiple] { padding: 2px; }
 .tnote-h { font-weight: 700; margin: 0 0 6px; color: #1d4f8a; }
 .tnote-h::before { content: "ⓘ "; }
 .tnote p { margin: 0 0 8px; } .tnote ul { margin: 0; padding-left: 20px; } .tnote li { margin: 4px 0; }
-.tby, .tadd { max-width: 420px; }
-.tstart { justify-self: start; width: auto; }
+.timage p, .timage fieldset.olbox, .tcontext > p, .tcontext fieldset.olbox { margin: 0; }
+.tcontext fieldset p { margin: 8px 0 4px; }
+.timage .btn { justify-self: start; }
+.timage .btn:disabled { opacity: .5; cursor: default; }
 .tsw { display: inline-block; width: 14px; height: 10px; border: 2.5px solid; border-radius: 2px; background: #fff; margin-right: 5px; vertical-align: -1px; }
-.tmap { height: var(--map-h); position: relative; background: #eef0ef; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+.towns .xstrip { max-height: var(--map-h); overflow: auto; }
+.tlegend { max-width: none; }
+.tcomparison .tscroll { margin-top: 8px; }
+@media (max-width: 900px) { .towns .xstrip { max-height: none; } }
 .sw.hatch { background: repeating-linear-gradient(45deg, #ececec 0 3px, #b5b5b5 3px 5px); }
 .th { margin: 6px 0 0; font-size: 1.05rem; }
-.ttable table { border-collapse: collapse; font-size: .84rem; min-width: 100%; }
-.ttable th, .ttable td { padding: 6px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.ttable table { border-collapse: separate; border-spacing: 0; font-size: .84rem; min-width: 100%; }
+.ttable th, .ttable td { padding: 6px 10px; border-bottom: 1px solid var(--line); text-align: center; vertical-align: middle; }
 .ttable thead th { white-space: nowrap; }
-.ttable tbody th[scope=row] { font-weight: 400; min-width: 210px; }
-.ttable .grp th { background: #fafbfa; font-weight: 700; color: var(--accent); }
-.ttable .ci { color: var(--muted); font-size: .78rem; }
-.xrm { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 1rem; padding: 0 2px; }
+.ttable th:first-child { position: sticky; left: 0; min-width: min(210px, 36vw); background: #fff; text-align: left; }
+.ttable tbody th { font-weight: 400; }
+.ttable .main > * { background: var(--accent-soft); font-weight: 700; }
+.ttable .grp td { background: #fafbfa; text-align: left; }
+.ttable .grp td > * { position: sticky; left: 10px; display: inline-block; max-width: calc(100vw - 56px); }
+.ttable .ci { color: var(--muted); font-size: .78rem; font-weight: 400; white-space: nowrap; }
 .ttable.tscroll { max-height: none; padding: 0; }
 /* Nothing that is hidden may show: the D tabs, the town tab and the tract map all set their own display,
    which would otherwise override the hidden attribute (her report 2026-11-19: the town tab showed on every team). */
@@ -290,7 +297,7 @@ select[multiple] { padding: 2px; }
 
 /* Her ask 2026-11-20: a city or town picked on the map or in the table is highlighted in both. */
 .ttable [data-col].on { background: #fff4c2; }
-.ttable thead th[data-col].on { box-shadow: inset 0 -3px 0 #111; }
+.ttable th[data-col].on { box-shadow: inset 0 -3px 0 #111; }
 .tpick { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
 .tpick:focus-visible { outline: 2px solid #111; outline-offset: 2px; }
 

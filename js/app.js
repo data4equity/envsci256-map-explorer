@@ -10,7 +10,7 @@
   const DD = () => window.DataDocs;
   /** The symbol for a kind of layer: a real picture for tracts and towns, a drawing for the rest. */
   const symbol = k => k ? `<span class="gi" title="${esc(DD().KINDS[k])}">${V["ico_" + k] || DD().SYMBOL_SVG[k] || ""}</span>` : "";
-  const CAPTIONS = { a: "Opens on: adult asthma by tract. You add the roads and buffers.", b: "Opens on: Medicaid coverage by tract. You add the health centers and buffers.",
+  const CAPTIONS = { a: "Opens on: adult asthma by tract. You add the roads and buffers.", b: "Opens on: Medicaid coverage by tract. You add the health centers and buffers. Plus a Cities and towns tab.",
     c: "Opens on: people under 18 by tract. You add the parks, stores and buffers.", d: "Opens on: depression by tract; plus a Cities and towns tab" };
 
   const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -90,6 +90,7 @@
     box.querySelector("[data-t=more]").hidden = !!q.file;
     if (teamShown === team.id && !fromLink) { if (teamExplorer) teamExplorer.map.invalidateSize(); return; }
     teamShown = team.id;
+    showDocs(q, "tracts");
     const status = document.getElementById("tp-status");
     status.hidden = false; status.textContent = "Loading your team's layers…"; status.classList.remove("error");
     let doc;
@@ -100,22 +101,17 @@
     status.hidden = true;
     await visuals;
     if (teamShown !== team.id) return;
-    const rows = q.layers.map(l => [l, layerRow(l, doc)]).filter(([, r]) => r);
-    box.querySelector("[data-t=rows]").innerHTML = rows.map(([l, [a, b]]) => `<tr><td>${symbol(DD().kindOfLayer(l))}${esc(a)}</td><td>${esc(b)}</td></tr>`).join("");
     put("lyropen", `▸ Layers already added for Question ${q.id.toUpperCase()}`);
     put("lyrclose", `▾ Hide: Layers already added for Question ${q.id.toUpperCase()}`);
-    put("lyrsum", `${rows.length} layers and the source of each`);
-    await visuals;
+    showLayers(q, "tracts", doc);
     box.querySelector("[data-t=docs]").innerHTML = cardsHtml(window.DataDocs.cardsFor(q, window.PLACES_MEASURES));
-    const kinds = [...new Set(q.layers.filter(l => layerRow(l, doc)).map(DD().kindOfLayer).filter(Boolean))];
-    box.querySelector("[data-t=lyrkey]").innerHTML = kinds.map(k => `${symbol(k)}${esc(DD().KINDS[k])}`).join(" &nbsp; ");
     box.querySelector("[data-t=flow3]").innerHTML = V.ico_tracts || "";
-    box.querySelector("details.about").open = false;
+    box.querySelector("details.lyrfold").open = false;
     const state = fromLink && fromLink.tab === team.id ? C.migrateTeamState(fromLink) : T.startState(team);
     // Forget the old map as soon as it is removed: setupScales must never resize a removed map (the bug that broke
     // switching from one team page to another, found on the live site 2026-11-20).
     if (teamExplorer) { teamExplorer.map.remove(); teamExplorer = null; }
-    setupScales(q);
+    setupScales(q, doc);
     const rq = document.getElementById("tp-rq");
     rq.value = state.rq || "";
     rq.oninput = () => { if (teamExplorer) teamExplorer.s.rq = rq.value; };
@@ -123,27 +119,88 @@
       { green: !!q.green, opening: T.startState(team), pickRows: true, optionalBuffer: true, termLayers: T.fileLayerKeys(q), termHeading: `Question ${q.id.toUpperCase()} layers`, conditions: T.conditionLayers(q), stores: T.storeLayers(q), layers: T.showLayers(q) });
   }
 
-  /** Question D: "Census tracts" | "Cities and towns" tabs above the map (her pick "B, tabs", 2026-11-18). */
-  function setupScales(q) {
+  /** "Census tracts" | "Cities and towns" tabs above the map (her pick "B, tabs", 2026-11-18). */
+  function setupScales(q, tractDoc) {
     const bar = document.querySelector("[data-t=scales]"), towns = document.getElementById("team-towns"), tracts = document.getElementById("team-explorer");
     if (townArea) { townArea.map.remove(); townArea = null; }
-    towns.innerHTML = ""; bar.hidden = !q.towns; document.querySelector("[data-t=why2]").hidden = !q.towns;
+    const team = teamShown, text = q.townText, why = document.querySelector("[data-t=why2]");
+    const tabs = [...bar.querySelectorAll("[data-scale]")], lines = document.querySelectorAll("[data-scaleline]");
+    const tractNote = document.querySelector("[data-save=tracts]"), townNote = document.querySelector("[data-save=towns]");
+    towns.innerHTML = ""; bar.hidden = !q.towns; why.hidden = !q.towns || !!text;
+    tabs.forEach(b => {
+      const sub = b.querySelector(".st-s");
+      sub.dataset.defaultText ??= sub.textContent;
+      sub.textContent = text ? text[b.dataset.scale + "Subtitle"] : sub.dataset.defaultText;
+    });
+    lines.forEach(p => {
+      p.dataset.defaultText ??= p.innerHTML;
+      p.innerHTML = text?.[p.dataset.scaleline + "Line"] ?? p.dataset.defaultText;
+    });
     bar.querySelector("[data-pic=tracts]").innerHTML = V.tracts_small || ""; bar.querySelector("[data-pic=towns]").innerHTML = V.towns_small || "";
     document.querySelector("[data-pic=tracts-big]").innerHTML = V.tracts_big || ""; document.querySelector("[data-pic=towns-big]").innerHTML = V.towns_big || "";
-    document.querySelector("[data-t=why2]").open = false;
+    why.open = false;
+    let loading = false, shown = "tracts", townDoc;
+    const townTab = tabs.find(b => b.dataset.scale === "towns");
+    const showTowns = () => pick("towns");
+    const current = () => teamShown === team && townTab.onclick === showTowns && !towns.hidden;
     const pick = scale => {
-      bar.querySelectorAll("[data-scale]").forEach(b => b.setAttribute("aria-selected", String(b.dataset.scale === scale)));
+      if (teamShown !== team) return;
+      if (scale !== shown) {
+        showDocs(q, scale);
+        showLayers(q, scale, scale === "towns" ? townDoc : tractDoc);
+        document.querySelector("details.lyrfold").open = false;
+        shown = scale;
+      }
+      tabs.forEach(b => b.setAttribute("aria-selected", String(b.dataset.scale === scale)));
       tracts.hidden = scale !== "tracts"; towns.hidden = scale !== "towns";
-      document.querySelectorAll("[data-scaleline]").forEach(p => { p.hidden = !q.towns || p.dataset.scaleline !== scale; });
+      tractNote.hidden = tracts.hidden; townNote.hidden = towns.hidden;
+      lines.forEach(p => { p.hidden = !q.towns || p.dataset.scaleline !== scale || (!!text && scale === "tracts"); });
       if (scale === "tracts") { if (teamExplorer) teamExplorer.map.invalidateSize(); return; }
-      if (!q.towns) return;
+      if (!q.towns || loading || townDoc === null) return;
       if (townArea) { townArea.map.invalidateSize(); return; }
+      if (townDoc) { buildTowns(); return; }
       towns.innerHTML = `<p class="load" role="status">Loading the cities and towns…</p>`;
-      getJSON(`data/${q.towns}`).then(doc => { towns.innerHTML = ""; townArea = new window.TownArea.TownArea(towns, doc, window.DataDocs.townCards(), cardsHtml); })
-        .catch(e => { towns.innerHTML = `<p class="load error">The page could not load the cities and towns. Reload the page; if it still fails, email your instructor.</p>`; throw e; });
+      loading = true;
+      getJSON(`data/${q.towns}`).then(doc => {
+        townDoc = doc;
+        if (!current()) return;
+        showLayers(q, "towns", townDoc);
+        buildTowns();
+      }, () => {
+        townDoc = null;
+        if (teamShown !== team || townTab.onclick !== showTowns) return;
+        towns.innerHTML = `<p class="load error">The page could not load the cities and towns. Reload the page; if it still fails, email your instructor.</p>`;
+        if (current()) showLayers(q, "towns", townDoc);
+      }).finally(() => { loading = false; });
     };
-    bar.querySelectorAll("[data-scale]").forEach(b => b.onclick = () => pick(b.dataset.scale));
+    const buildTowns = () => {
+      towns.innerHTML = "";
+      const W = window.TownArea;
+      townArea = new W.TownArea(towns, townDoc, W.CONFIGS[q.id]);
+    };
+    tabs.forEach(b => b.onclick = b === townTab ? showTowns : () => pick("tracts"));
     pick("tracts");
+  }
+
+  function showLayers(q, scale, doc) {
+    const towns = scale === "towns", W = window.TownArea, config = towns && W.CONFIGS[q.id];
+    const rows = towns ? (doc ? W.layerRows(config, doc.fields, window.PLACES_MEASURES).map(r => ["town", r]) : []) :
+      q.layers.map(l => [DD().kindOfLayer(l), layerRow(l, doc)]).filter(([, r]) => r);
+    const count = towns ? config.groups.reduce((n, [, group]) => n + group.length, 0) : rows.length;
+    document.querySelector("[data-t=lyrsum]").textContent = towns ? `${count} layers in this tab and the source of each` : `${rows.length} layers and the source of each`;
+    document.querySelector("[data-t=rows]").innerHTML = towns && !doc ?
+      `<tr><td colspan="2">${doc === null ? "These layers could not load. Reload the page." : "Loading the cities and towns…"}</td></tr>` :
+      rows.map(([k, [a, b]]) => `<tr><td>${symbol(k)}${esc(a)}</td><td>${esc(b)}</td></tr>`).join("");
+    const kinds = towns ? ["town"] : [...new Set(rows.map(([k]) => k).filter(Boolean))];
+    document.querySelector("[data-t=lyrkey]").innerHTML = kinds.map(k => `${symbol(k)}${esc(DD().KINDS[k])}`).join(" &nbsp; ");
+  }
+
+  function showDocs(q, scale) {
+    const docs = document.querySelector("[data-t=docs]"), summary = document.querySelector("[data-t=docsum]");
+    summary.dataset.defaultText ??= summary.textContent;
+    summary.textContent = scale === "towns" ? window.TownArea.CONFIGS[q.id].summary : summary.dataset.defaultText;
+    docs.innerHTML = cardsHtml(scale === "towns" ? window.DataDocs.townCards(q.id) : window.DataDocs.cardsFor(q, window.PLACES_MEASURES));
+    docs.closest("details").open = false;
   }
 
   /** "About these data" cards, each with its kind's symbol on the title and the Geography row. */

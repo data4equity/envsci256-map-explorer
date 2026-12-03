@@ -31,12 +31,20 @@
       id: "b", title: "MassHealth Eligibility Changes and Healthcare Access",
       text: "New federal rules are changing who qualifies for MassHealth (Massachusetts' Medicaid program). Where in Chelsea could coverage loss concentrate, and what would that mean for primary care and safety-net clinics?",
       file: "term/question-b.json",
+      towns: "towns/question-b-towns.json",
+      townText: {
+        tractsSubtitle: "Neighborhoods inside a city",
+        townsSubtitle: "Whole cities and towns · MassHealth work rule",
+        townsLine: "⌂ <b>You are looking at whole cities and towns.</b> In some census tracts, the survey reached too few people for dependable numbers about the new MassHealth work rule. <b>Only compare these numbers with other city or town data.</b>"
+      },
       // Her approval 2026-11-18: "Approve B page" (the final mockup). The page opens on Medicaid coverage with
       // no health centers; students add them in step 3 and choose the buffer distance in step 5.
       layers: [
         { key: "pct_medicaid_19_64", file: true },
+        { key: "pct_private_19_64", file: true },
         { key: "pct_noncitizen", file: true },
         { key: "pct_noncitizen_of_foreign_born", file: true },
+        { key: "pct_limited_english", file: true },
         { key: "pct_below_poverty", file: true },
         { key: "pct_below_150fpl", file: true },
         { key: "pct_16_64_15to34h", file: true },
@@ -95,8 +103,10 @@
     HOUSINSECU: "adults with housing insecurity in the past 12 months", SHUTUTILITY: "adults with a utility shut-off threat in the past 12 months",
     pct_renter: "renter-occupied homes", pct_owner: "owner-occupied homes", pct_built_1979_or_earlier: "homes built in 1979 or earlier",
     pct_renter_built_1979_or_earlier: "rented homes built in 1979 or earlier", pct_owner_built_1979_or_earlier: "owner-occupied homes built in 1979 or earlier",
-    pct_medicaid_19_64: "adults 19–64 with Medicaid or other means-tested public coverage", pct_noncitizen: "residents who are not U.S. citizens",
-    pct_noncitizen_of_foreign_born: "foreign-born residents who are not U.S. citizens", pct_below_poverty: "people with income below the poverty level",
+    pct_medicaid_19_64: "adults 19–64 with Medicaid or other means-tested public coverage",
+    pct_private_19_64: "adults 19–64 with private health insurance", pct_noncitizen: "residents who are not U.S. citizens",
+    pct_noncitizen_of_foreign_born: "foreign-born residents who are not U.S. citizens", pct_limited_english: "limited English-speaking households",
+    pct_below_poverty: "people with income below the poverty level",
     pct_below_150fpl: "people with income below 150% of the poverty level", pct_16_64_15to34h: "people 16–64 who usually worked 15 to 34 hours a week",
     pct_under18: "people under 18", pct_crowded: "crowded homes", pct_renter_crowded: "crowded rented homes",
     pct_65plus: "residents 65 and older", pct_hh_children: "households with children under 18"
