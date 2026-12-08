@@ -13,12 +13,35 @@
   const BUF_PAIR_COLORS = ["#ea580c", "#1565c0"];
   const STORE_TYPES = ["cigarette", "vape", "liquor", "cannabis", "convenience"];
   const STEP_KEYS = {
-    filter: ["towns"], style: ["measure", "method", "classes", "ramp", "legend", "olMeasure", "olMethod", "olClasses", "olColor", "olHide", "olLegend", "olNote"],
+    filter: ["towns", "split", "splitMain", "splitInset"], style: ["measure", "method", "classes", "ramp", "legend", "olMeasure", "olMethod", "olClasses", "olColor", "olHide", "olLegend", "olNote"],
     condition: ["condType", "routeMode", "routeNames", "adminType", "rtNumber", "access", "minAcres", "onlyTowns", "off", "chcsOff", "stores", "condName", "focus"],
     buffer: ["miles", "bufMiles", "bufName", "bufColor"],
     show: ["show", "clip", "access", "minAcres", "off", "chcsOff", "routeMode", "routeNames", "adminType", "rtNumber", "focus"],
     bufferthese: ["buf"]
   };
+
+  /** Team pages (her ask 2026-12-07): which town is on the main map and which in the inset, or null when the step 1
+      checkbox is off or fewer than two towns are chosen. A picked town that was removed falls back to step 1 order. */
+  function splitPair(state) {
+    const towns = state.towns || [];
+    if (!state.split || towns.length < 2) return null;
+    const main = towns.includes(state.splitMain) ? state.splitMain : towns[0];
+    const inset = towns.includes(state.splitInset) && state.splitInset !== main ? state.splitInset : towns.find(t => t !== main);
+    return { main, inset };
+  }
+
+  /** Line-width scale for a map frame `width` px wide: the 740 px saved-image map keeps its lines, smaller insets get
+      thinner ones (her pick "C" 2026-12-07: busy layers in a small inset hid the tract colors). */
+  function insetLineScale(width) { return Math.min(1, Math.round((0.25 + width / 1000) * 100) / 100); }
+
+  /** Team pages (her ask 2026-12-07): the towns matching what a student typed, so no one scrolls a 312-town list.
+      Names that start with the letters come first, then names that contain them, each in the given order. */
+  function matchTowns(names, typed, limit = 8) {
+    const q = String(typed || "").trim().toLowerCase();
+    if (!q) return [];
+    const low = names.map(n => [n, n.toLowerCase()]);
+    return [...low.filter(([, l]) => l.startsWith(q)), ...low.filter(([, l]) => !l.startsWith(q) && l.includes(q))].slice(0, limit).map(([n]) => n);
+  }
 
   function resetStep(state, opening, step) {
     const result = { ...state };
@@ -431,7 +454,7 @@
     return "Sources: " + [...new Set(normalized)].join("; ") + ".";
   }
 
-  const api = { shareImageFrom, condOnlyTitle, condOnlySource, sourceLine, selectAllState, bufferMilesFor, routeTowns, townsPhrase, teamGroupShown, normalizeTeamLayers, TEAM_BUF_ORDER, BUF_PAIR_COLORS, STORE_TYPES, bufferPairColors, toggleBuffer, migrateTeamState, clipToTowns, mergedBuffer, polygonPieces, overlapOf, landShare, sharePercent, shareCell, tractShares, greenShare, cityGreen, estimateInside, slicePaths, listNames, storePlacesFor, placeTypes, fitProjection, pathFor, STEP_KEYS, resetStep, NO_CONDITION, RAMPS, METHODS, rampColors, outlineShades, outlineNote, outlineCaption, breaks, classOf, paddedBbox, townsInBbox, filterRoutes, clipToBbox,
+  const api = { splitPair, matchTowns, insetLineScale, shareImageFrom, condOnlyTitle, condOnlySource, sourceLine, selectAllState, bufferMilesFor, routeTowns, townsPhrase, teamGroupShown, normalizeTeamLayers, TEAM_BUF_ORDER, BUF_PAIR_COLORS, STORE_TYPES, bufferPairColors, toggleBuffer, migrateTeamState, clipToTowns, mergedBuffer, polygonPieces, overlapOf, landShare, sharePercent, shareCell, tractShares, greenShare, cityGreen, estimateInside, slicePaths, listNames, storePlacesFor, placeTypes, fitProjection, pathFor, STEP_KEYS, resetStep, NO_CONDITION, RAMPS, METHODS, rampColors, outlineShades, outlineNote, outlineCaption, breaks, classOf, paddedBbox, townsInBbox, filterRoutes, clipToBbox,
     pointsInBbox, pointsInTracts, nearestEdge, storeRows, filterOpenSpace, bufferEach, touchedTracts, countByTown, touchingGroup, acsRange, encodeState, decodeState };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.ExplorerCore = api;

@@ -42,6 +42,20 @@
     }));
   }
 
+  const edgeFiles = new Map();
+  let edgeIndex = null;
+  /** The outer edge of each chosen town's census tracts (scripts/build_town_edges.py), fetched once per file, in the
+      order of `towns`: a city's outline color follows its place in step 1. */
+  async function edgesFor(towns) {
+    if (!edgeIndex) edgeIndex = getJSON("data/edges/index.json");
+    const index = await edgeIndex;
+    const entries = towns.map(town => index.find(e => e.town === town)).filter(Boolean);
+    return Promise.all(entries.map(e => {
+      if (!edgeFiles.has(e.file)) edgeFiles.set(e.file, getJSON(`data/${e.file}`));
+      return edgeFiles.get(e.file);
+    }));
+  }
+
   /** Store locations shared by the team pages. */
   function storePlaces() {
     if (!places) places = getJSON("data/stores/places.json");
@@ -115,7 +129,7 @@
     const rq = document.getElementById("tp-rq");
     rq.value = state.rq || "";
     rq.oninput = () => { if (teamExplorer) teamExplorer.s.rq = rq.value; };
-    teamExplorer = new window.Explorer(document.getElementById("team-explorer"), { tracts: data.tracts, routes: data.routes, sources: data.sources, openSpaceFor, healthCenters, landFor, storePlaces, counts }, state,
+    teamExplorer = new window.Explorer(document.getElementById("team-explorer"), { tracts: data.tracts, routes: data.routes, sources: data.sources, openSpaceFor, healthCenters, landFor, edgesFor, storePlaces, counts }, state,
       { green: !!q.green, opening: T.startState(team), pickRows: true, optionalBuffer: true, termLayers: T.fileLayerKeys(q), termHeading: `Question ${q.id.toUpperCase()} layers`, conditions: T.conditionLayers(q), stores: T.storeLayers(q), layers: T.showLayers(q) });
   }
 

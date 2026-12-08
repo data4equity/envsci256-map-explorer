@@ -45,6 +45,43 @@
   const selectAllBox = (key, text, offCount, total) => `<label class="selall"><input type="checkbox" data-k="${key}" ${C.selectAllState(offCount, total).checked ? "checked" : ""}><span>${text}</span></label>`;
   const el = (tag, attrs = {}, html = "") => { const e = document.createElement(tag); for (const k in attrs) e.setAttribute(k, attrs[k]); e.innerHTML = html; return e; };
 
+  /** Team pages (her ask 2026-12-07): type a town name and pick it from a short list, instead of scrolling 312 towns.
+      Her follow-up the same day: students should also be able to see the whole list. Clicking into the box, or on its
+      ▾ button, opens every town A to Z; typing narrows that list. Arrow keys move through it, Enter adds the highlighted
+      town, Escape closes it. Also used by the Cities and towns tab. */
+  const townSearch = ({ names, placeholder, label, onPick }) => {
+    const box = el("div", { class: "tsearch" }), list = el("ul", { role: "listbox" });
+    const input = el("input", { type: "text", placeholder, "aria-label": label, autocomplete: "off", spellcheck: "false", role: "combobox", "aria-autocomplete": "list", "aria-expanded": "false" });
+    const toggle = el("button", { type: "button", class: "tsall", "aria-label": "Show all towns", tabindex: "-1" }, "▾");
+    const all = [...names].sort();
+    let hits = [], active = -1, open = false;
+    const bold = name => { const q = input.value.trim(), i = q ? name.toLowerCase().indexOf(q.toLowerCase()) : -1;
+      return i < 0 ? esc(name) : `${esc(name.slice(0, i))}<b>${esc(name.slice(i, i + q.length))}</b>${esc(name.slice(i + q.length))}`; };
+    const paint = () => {
+      list.hidden = !open; input.setAttribute("aria-expanded", String(open)); toggle.setAttribute("aria-expanded", String(open));
+      if (!open) return;
+      list.innerHTML = hits.length ? hits.map((t, i) => `<li role="option" data-i="${i}" aria-selected="${i === active}" class="${i === active ? "on" : ""}">${bold(t)}</li>`).join("") : '<li class="none">No town by that name</li>';
+      list.querySelector("li.on")?.scrollIntoView({ block: "nearest" });
+    };
+    const show = () => { const q = input.value.trim(); hits = q ? C.matchTowns(all, q, all.length) : all; active = q ? 0 : -1; open = true; paint(); };
+    const close = () => { open = false; paint(); };
+    const pick = name => { if (!name) return; input.value = ""; close(); onPick(name); };
+    input.addEventListener("input", show);
+    input.addEventListener("keydown", e => {
+      if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !open) { e.preventDefault(); show(); }
+      else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && hits.length) { e.preventDefault(); active = (active + (e.key === "ArrowDown" ? 1 : hits.length - 1) + (active < 0 && e.key === "ArrowUp" ? 1 : 0)) % hits.length; paint(); }
+      else if (e.key === "Enter") { e.preventDefault(); if (!open) show(); else if (active >= 0) pick(hits[active]); }
+      else if (e.key === "Escape") { if (open) close(); else input.value = ""; }
+    });
+    input.addEventListener("blur", close);
+    input.addEventListener("focus", show);
+    input.addEventListener("click", () => { if (!open) show(); });
+    toggle.addEventListener("mousedown", e => { e.preventDefault(); if (open) close(); else { input.focus(); show(); } });
+    list.addEventListener("mousedown", e => { const li = e.target.closest("li[data-i]"); if (li) { e.preventDefault(); pick(hits[Number(li.dataset.i)]); } });
+    list.hidden = true; box.append(input, toggle, list);
+    return box;
+  };
+
   const optionGroup = (heading, options) => `<optgroup label="${esc(heading)}">${options}</optgroup>`;
 
   /** Property holding a measure's value / 95% range (PLACES columns end in _CrudePrev / _Crude95CI). */
@@ -79,10 +116,15 @@
     olMeasure: "", olMethod: "quantile", olClasses: 3, olColor: "#c026d3", olHide: [], olLegend: "", olNote: "",
     condType: "routes", routeMode: "name", routeNames: [], adminType: 2, rtNumber: "1",
     access: "Y", minAcres: 0, onlyTowns: false, off: [], miles: 0.12,
-    bufColor: "#ea580c", condName: "", bufName: "", title: "", imgMode: "all", condTitle: "", imgItem: "overlay", imgTitles: {}, focus: null
+    bufColor: "#ea580c", condName: "", bufName: "", title: "", imgMode: "all", condTitle: "", imgItem: "overlay", imgTitles: {}, focus: null,
+    split: false, splitMain: "", splitInset: ""
   };
+  const SHARED_CLASSES = "Same color classes on the main map and in the inset.";
 
   let explorerCount = 0;
+  /** A compared city's outline color: the Cities and towns tab's colors, in the same order, so a city keeps its color
+      on both tabs (her pick 1A, 2026-12-07). towns.js holds the one list. */
+  const cityColor = i => root.TownArea.cityColor(i);
 
   class Explorer {
     /** data: { tracts, routes, sources, openSpaceFor(bbox) → Promise<features>, healthCenters() → Promise<features> }
@@ -98,7 +140,7 @@
       this.towns = [...new Set(data.tracts.map(f => f.properties.City_Town))].filter(Boolean).sort();
       this.routeNames = [...new Set(data.routes.map(f => f.properties.Route_Name))].sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
       this.parkList = []; this.offParks = []; this.offCenters = []; this.cond = []; this.bufs = []; this.touch = new Set(); this.focusGroup = [];
-      this.viewAlpha = 1; this.peek = false; this.insetOff = false; this.noteOpen = null;
+      this.viewAlpha = 1; this.peek = false; this.insetOff = false; this.noteOpen = null; this.townEdges = []; this.edgesError = false;
       this.build();
       this.update(true);
     }
@@ -127,7 +169,7 @@
       this.tableEl = el("div", { class: "xtable" });
       // Her pick 2026-11-25 (Choice 1 B): what the buffer holds sits in a band above the map, where it is hard to miss.
       this.bandEl = el("div", { class: "xband", "aria-live": "polite" }); this.bandEl.hidden = true;
-      const mapCol = el("div", { class: "xmapcol" });
+      const mapCol = this.mapCol = el("div", { class: "xmapcol" });
       this.instanceId = ++explorerCount;
       const id = `xstrength-${this.instanceId}`;
       this.overlapId = `xp-ov-${this.instanceId}`;
@@ -140,10 +182,15 @@
       peek.addEventListener("keydown", e => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); if (!e.repeat) setPeek(true); } });
       peek.addEventListener("keyup", e => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); setPeek(false); } });
       const strip = el("aside", { class: "xstrip" }), header = el("div", { class: "inhead" }, '<span class="il">Census tract colors only</span>');
+      this.insetLabel = header.querySelector(".il");
       const toggle = el("button", { class: "rlink", type: "button" }, "Remove the inset");
+      this.insetToggle = toggle;
       this.insetEl = el("div", { class: "inbox" });
-      toggle.onclick = () => { this.insetOff = !this.insetOff; this.insetEl.hidden = this.insetOff; toggle.textContent = this.insetOff ? "Show the inset" : "Remove the inset"; };
-      header.append(toggle); strip.append(header, this.insetEl, this.legendEl);
+      this.insetActs = el("div", { class: "inacts" });
+      toggle.onclick = () => { this.insetOff = !this.insetOff; this.insetEl.hidden = this.insetOff; toggle.textContent = this.insetOff ? "Show the inset" : "Remove the inset"; this.insetOff ? this.renderInsetActions() : this.renderInset(); };
+      // The split view's inset is a canvas sized to its column; repaint it when that width changes.
+      if (window.ResizeObserver) new ResizeObserver(() => { if (this.sel && this.splitPair() && this.insetEl.clientWidth !== this.insetW) this.renderInset(); }).observe(this.insetEl);
+      header.append(toggle); strip.append(header, this.insetEl, this.insetActs, this.legendEl);
       this.mapEl.append(this.focusEl); mapCol.append(bar, this.bandEl, this.mapEl, strip);
       r.append(this.panel, mapCol, this.tableEl);
       this.open = new Set(["Filter"]);
@@ -153,11 +200,15 @@
       const outlinePane = this.map.createPane("outline");
       outlinePane.style.zIndex = 410; outlinePane.style.pointerEvents = "none";
       this.olRenderer = L.canvas({ pane: "outline" });
+      // Team pages: each compared city's outline (her ask 2026-12-07), above the tract outline layer, under buffers.
+      const townPane = this.map.createPane("towns");
+      townPane.style.zIndex = 412; townPane.style.pointerEvents = "none";
+      this.townRenderer = L.canvas({ pane: "towns" });
       this.map.createPane("buffers"); this.map.getPane("buffers").style.zIndex = 415;
       this.bufRenderer = L.svg({ pane: "buffers" }).addTo(this.map);
       this.map.createPane("overlay"); this.map.getPane("overlay").style.zIndex = 420;
       this.overlayRenderer = L.canvas({ pane: "overlay" });
-      this.lyr = { grey: L.layerGroup(), tracts: L.layerGroup(), outline: L.layerGroup(), cond: L.layerGroup(), buf: L.layerGroup(), pair: L.layerGroup(), focus: L.layerGroup(), pick: L.layerGroup() };
+      this.lyr = { grey: L.layerGroup(), tracts: L.layerGroup(), outline: L.layerGroup(), towns: L.layerGroup(), cond: L.layerGroup(), buf: L.layerGroup(), pair: L.layerGroup(), focus: L.layerGroup(), pick: L.layerGroup() };
       Object.values(this.lyr).forEach(l => l.addTo(this.map));
       this.map.createPane("labels"); this.map.getPane("labels").style.zIndex = 450; this.map.getPane("labels").style.pointerEvents = "none";
       L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}", { maxZoom: 16, pane: "labels" }).addTo(this.map);
@@ -238,12 +289,29 @@
       const s = this.s, w = el("div", { class: "ctl" });
       w.innerHTML = `<div class="hint">You can choose <b>more than one town</b>. Add your town, then add each town you compare it with, one at a time. Every town you add stays on the map.</div>
         <div class="frow"><span class="fpill">City_Town</span><span class="muted small">is any of</span></div>
-        <div class="chips">${s.towns.map(t => `<span class="chip">${esc(t)}<button type="button" data-x="${esc(t)}" aria-label="Remove ${esc(t)}">×</button></span>`).join("") || '<span class="muted small">No filter yet: the map shows all of Massachusetts.</span>'}</div>
-        <label for="xp-add-town" class="sr">Add a town</label>
-        <select id="xp-add-town"><option value="">${s.towns.length ? "+ Add another town…" : "+ Add a town…"}</option>${this.towns.filter(t => !s.towns.includes(t)).map(t => `<option>${esc(t)}</option>`).join("")}</select>
-        <div class="muted small">${this.sel.length.toLocaleString()} of ${this.data.tracts.length.toLocaleString()} census tracts in your filter. Other towns show in grey.</div>`;
+        <div class="chips">${s.towns.map((t, i) => `<span class="chip">${this.team && s.towns.length >= 2 ? `<i class="dot" style="background:${cityColor(i)}"></i>` : ""}${esc(t)}<button type="button" data-x="${esc(t)}" aria-label="Remove ${esc(t)}">×</button></span>`).join("") || '<span class="muted small">No filter yet: the map shows all of Massachusetts.</span>'}</div>
+        ${this.team ? '<div data-k="addtown"></div>' : `<label for="xp-add-town" class="sr">Add a town</label>
+        <select id="xp-add-town"><option value="">${s.towns.length ? "+ Add another town…" : "+ Add a town…"}</option>${this.towns.filter(t => !s.towns.includes(t)).map(t => `<option>${esc(t)}</option>`).join("")}</select>`}
+        <div class="muted small">${this.sel.length.toLocaleString()} of ${this.data.tracts.length.toLocaleString()} census tracts in your filter. Other towns show in grey.</div>${this.edgesError ? '<div class="muted small">The page could not load the city boundaries. Reload the page to see them.</div>' : ""}${this.team && s.towns.length >= 2 ? (() => {
+          // Her ask 2026-12-07 (an extra feature): one city on the main map, the comparison city in the inset.
+          const pair = C.splitPair({ ...s, split: true }), options = picked => s.towns.map(t => `<option ${t === picked ? "selected" : ""}>${esc(t)}</option>`).join("");
+          // Her follow-up 2026-12-07 (pick "C"): students missed the plain checkbox, so the box is highlighted with a heading.
+          return `<div class="splitbox"><div class="sbh">Is one city hard to see? Show one city at a time</div><label class="check"><input type="checkbox" data-k="split" ${s.split ? "checked" : ""}> <span>One city in the main map, the other in the inset</span></label>` +
+            (s.split ? `<div class="two"><label>Main map<select data-k="smain">${options(pair.main)}</select></label><label>Inset<select data-k="sinset">${options(pair.inset)}</select></label></div><button type="button" class="btn ghost" data-k="swap">⇄ Swap the main map and the inset</button>` : "") + "</div>";
+        })() : ""}`;
       w.querySelectorAll("[data-x]").forEach(b => b.onclick = () => this.set("towns", s.towns.filter(t => t !== b.dataset.x), true));
-      w.querySelector("select").onchange = e => { const v = e.target.value; if (v) this.set("towns", [...s.towns, v], true); };
+      const addTown = v => this.set("towns", [...s.towns, v], true), others = this.towns.filter(t => !s.towns.includes(t));
+      if (this.team) w.querySelector("[data-k=addtown]").replaceWith(townSearch({ names: others, label: "Add a town",
+        placeholder: s.towns.length ? "Type another town to add it…" : "Type a town name to add it…", onPick: addTown }));
+      else w.querySelector("#xp-add-town").onchange = e => { if (e.target.value) addTown(e.target.value); };
+      const split = w.querySelector("[data-k=split]");
+      if (split) {
+        split.onchange = () => { this.showInset(); this.set("split", split.checked, true); };
+        const pair = () => C.splitPair(s);
+        w.querySelector("[data-k=smain]")?.addEventListener("change", e => { const p = pair(), v = e.target.value; this.placeSplit(v, v === p.inset ? p.main : p.inset); });
+        w.querySelector("[data-k=sinset]")?.addEventListener("change", e => { const p = pair(), v = e.target.value; this.placeSplit(v === p.main ? p.inset : p.main, v); });
+        w.querySelector("[data-k=swap]")?.addEventListener("click", () => { const p = pair(); this.placeSplit(p.inset, p.main); });
+      }
       return w;
     }
 
@@ -512,7 +580,7 @@
       const choices = midterm ? MIDTERM_IMAGES.map(([item, label, description]) => radio(item,
         `<b>${label}</b><br><span class="muted small">${description}${item === "cond" && !available ? `<br>${conditionNote}` : ""}</span>`)).join("") : [
         radio("all", "Everything on the map"),
-        radio("tracts", 'Census tract colors only <span class="muted">(no roads, parks, health centers, stores, buffers or outlines)</span>'),
+        radio("tracts", `Census tract colors only <span class="muted">(no roads, parks, health centers, stores, buffers or ${this.team ? "outline layer" : "outlines"})</span>`),
         radio("cond", `Neighborhood condition and its buffer only <span class="muted">${available ? "(tract colors left out; tracts drawn as outlines)" : conditionNote}</span>`)
       ].join("");
       w.innerHTML = `<label data-k="title"></label>
@@ -660,10 +728,22 @@
       this.centerList = []; this.offCenters = []; this.centers = []; this.routes = []; this.places = [];
       this.townLines = []; this.pair = []; this.overlap = null; this.touchBy = {}; this.touchBoth = new Set();
       this.clipError = false; this.condCount = 0; this.shares = null; this.sharesError = false; this.landDocs = [];
+      this.townEdges = []; this.edgesError = false;
       if (shown("stores") && !this.storeDoc) {
         const doc = await this.data.storePlaces();
         if (token !== this.token) return;
         this.storeDoc = doc;
+      }
+      // Her ask 2026-12-07: when students compare cities, each city's boundary in its own color (Cities tab colors).
+      if (s.towns.length >= 2) {
+        try {
+          const docs = await this.data.edgesFor(s.towns);
+          if (token !== this.token) return;
+          this.townEdges = docs.map(d => ({ town: d.town, color: cityColor(s.towns.indexOf(d.town)), geometry: d.edge }));
+        } catch (e) {
+          if (token !== this.token) return;
+          this.edgesError = true;
+        }
       }
       if (s.towns.length) {
         const box = C.paddedBbox(this.sel);
@@ -757,10 +837,15 @@
 
     draw(refit) {
       const s = this.s;
+      this.fitColumn();
       Object.values(this.lyr).forEach(l => l.clearLayers());
       if (s.towns.length) L.geoJSON({ type: "FeatureCollection", features: this.data.tracts.filter(f => !s.towns.includes(f.properties.City_Town)) },
         { style: { fillColor: "#b9c0bd", fillOpacity: 0.55, color: "#fff", weight: 0.5 }, interactive: false }).addTo(this.lyr.grey);
-      const tl = L.geoJSON({ type: "FeatureCollection", features: this.sel }, {
+      // Split on (her pick 2A): the main map colors one city; the other chosen cities turn grey but keep their outlines.
+      const pair = this.splitPair(), colored = pair ? this.sel.filter(f => f.properties.City_Town === pair.main) : this.sel;
+      if (pair) L.geoJSON({ type: "FeatureCollection", features: this.sel.filter(f => f.properties.City_Town !== pair.main) },
+        { style: { fillColor: "#d9dcdb", fillOpacity: 1, color: "#fff", weight: 0.6 }, interactive: false }).addTo(this.lyr.grey);
+      const tl = L.geoJSON({ type: "FeatureCollection", features: colored }, {
         style: f => { const k = C.classOf(f.properties[valueKey(s.measure)], this.br, s.method); return { fillColor: k < 0 ? "#e5e5e5" : this.pal[k], fillOpacity: 0.88, color: "#fff", weight: s.towns.length ? 0.9 : 0.25 }; },
         onEachFeature: (f, l) => {
           l.bindPopup(() => this.tractPopup(f), { maxWidth: 290 });
@@ -772,6 +857,9 @@
         L.geoJSON(f, { pane: "outline", renderer: this.olRenderer, interactive: false,
           style: { fill: false, weight: 3.5, color: this.olPal[k] } }).addTo(this.lyr.outline);
       });
+      const edge = style => this.townEdges.forEach(t => L.geoJSON(t.geometry, { pane: "towns", renderer: this.townRenderer, interactive: false, style: style(t) }).addTo(this.lyr.towns));
+      edge(() => ({ color: "#ffffff", weight: 6, fill: false, lineJoin: "round" }));
+      edge(t => ({ color: t.color, weight: 3, fill: false, lineJoin: "round" }));
       const parkTip = f => `<b>${esc(f.properties.SITE_NAME || "Unnamed open space")}</b>, ${esc(f.properties.Town)} · ${fmt(f.properties.GIS_ACRES)} acres<br><span class="muted">Click for options</span>`;
       const parkPop = (f, on) => `<div class="pp"><div class="pph">${esc(f.properties.SITE_NAME || "Unnamed open space")}</div><div class="muted small">${esc(f.properties.Town)} · ${fmt(f.properties.GIS_ACRES)} acres · PUB_ACCESS ${esc(f.properties.PUB_ACCESS)}</div>
         <div class="row" style="margin-top:6px"><button class="btn" type="button" data-zoom="${f.properties.id}">Zoom in on this park</button><button class="btn ghost" type="button" data-tog="${f.properties.id}">${this.team ? (on ? "Switch it off" : "Switch it on") : (on ? "Switch off its buffer" : "Buffer it again")}</button></div>${this.team && s.clip && f.properties.acresInside != null ? `<div class="small"><b>${Number(f.properties.acresInside).toFixed(2)}</b> acres inside your towns</div>` : ""}</div>`;
@@ -860,14 +948,82 @@
     applyView() {
       ["overlay", "buffers"].forEach(pane => { this.map.getPane(pane).style.opacity = this.peek ? 0 : this.viewAlpha; });
       this.map.getPane("outline").style.opacity = this.peek ? 0 : 1;
+      // The split view's inset is painted, not layered, so the slider and the press-and-hold button repaint it.
+      if (this.splitPair() && !this.insetFrame) this.insetFrame = requestAnimationFrame(() => { this.insetFrame = 0; this.renderInset(); });
+    }
+
+    /** Her pick "B" 2026-12-07: while one city is in the inset, the inset column widens (wide screens) and the main map
+        narrows; Leaflet is told its new size before it fits the map. */
+    fitColumn() {
+      const was = this.mapCol.classList.contains("wide");
+      if (this.mapCol.classList.toggle("wide", !!this.splitPair()) !== was) this.map.invalidateSize();
+    }
+
+    /** Team pages: { main, inset } while the step 1 checkbox "One city in the main map, the other in the inset" is on. */
+    splitPair() { return this.team ? C.splitPair(this.s) : null; }
+
+    showInset() { this.insetOff = false; this.insetEl.hidden = false; this.insetToggle.textContent = "Remove the inset"; }
+
+    /** Put one town on the main map and another in the inset (step 1's menus and swap, and the inset's swap). */
+    placeSplit(main, inset) {
+      Object.assign(this.s, { splitMain: main, splitInset: inset });
+      this.update(true);
+    }
+
+    /** Her follow-up 2026-12-07 (pick "C"): the split view is reachable from the inset, beside the map, in every step.
+        Off: "Show one city here" on the inset. On: swap the two maps, or go back to all cities on one map. */
+    renderInsetActions() {
+      const on = this.team && this.s.towns.length >= 2 && !this.insetOff, pair = this.splitPair();
+      this.insetActs.hidden = !on || !pair;
+      this.insetActs.innerHTML = on && pair ? '<button type="button" class="inbtn" data-k="iswap">⇄ Swap the two maps</button><button type="button" class="inbtn ghost" data-k="ioff">Show all cities on one map</button>' : "";
+      this.insetEl.querySelector(".onmap")?.remove();
+      if (on && !pair) this.insetEl.append(el("button", { type: "button", class: "inbtn onmap", "data-k": "ion" }, "Show one city here"));
+      const bind = (k, fn) => { const b = this.insetEl.parentElement.querySelector(`[data-k=${k}]`); if (b) b.onclick = fn; };
+      bind("ion", () => { this.showInset(); this.set("split", true, true); });
+      bind("iswap", () => { const p = this.splitPair(); this.placeSplit(p.inset, p.main); });
+      bind("ioff", () => this.set("split", false, true));
+    }
+
+    /** One legend row per compared city's outline (team pages, two or more towns). With the split on, the main city
+        comes first, then the inset city, then any other city, each saying where its colors are. */
+    edgeRows() {
+      const pair = this.splitPair();
+      if (!pair) return this.townEdges.map(t => ({ color: t.color, text: `${t.town} boundary` }));
+      const role = t => t.town === pair.main ? 0 : t.town === pair.inset ? 1 : 2;
+      const where = ["", " (its colors are in the inset)", " (choose it for the main map or the inset in step 1)"];
+      return [...this.townEdges].sort((a, b) => role(a) - role(b)).map(t => ({ color: t.color, text: `${t.town} boundary${where[role(t)]}` }));
+    }
+
+    /** SVG paths for the city outlines on an inset: a white casing, then the city's color. */
+    insetEdges(project, edges = this.townEdges) {
+      const paths = edges.map(t => [t, C.pathFor(t.geometry, project)]);
+      return paths.map(([, d]) => `<path d="${d}" fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round"/>`).join("") +
+        paths.map(([t, d]) => `<path d="${d}" fill="none" stroke="${t.color}" stroke-width="1.6" stroke-linejoin="round"/>`).join("");
     }
 
     renderInset() {
-      const s = this.s;
-      const project = C.fitProjection(turf.bbox(turf.featureCollection(this.sel)), 214, 170).project;
-      const paths = this.sel.map(f => { const c = C.classOf(f.properties[valueKey(s.measure)], this.br, s.method);
-        return `<path d="${C.pathFor(f.geometry, project)}" fill="${c < 0 ? "#e5e5e5" : this.pal[c]}" stroke="#fff" stroke-width="0.6" fill-rule="evenodd"/>`; }).join("");
-      this.insetEl.innerHTML = `<svg viewBox="0 0 214 170" width="100%" role="img" aria-label="${esc(s.legend)} by census tract, without other layers">${paths}</svg>`;
+      const s = this.s, pair = this.splitPair(), feats = pair ? this.sel.filter(f => f.properties.City_Town === pair.inset) : this.sel;
+      this.insetLabel.textContent = pair ? `Inset: ${pair.inset}` : "Census tract colors only";
+      if (pair) {
+        // Her pick "B" 2026-12-07: students compare the two cities, so the inset shows every layer the main map shows.
+        const w = this.insetEl.clientWidth;
+        this.insetW = w;
+        this.insetEl.replaceChildren();
+        if (w && feats.length) {
+          const h = Math.round(w * 0.8), dpr = window.devicePixelRatio || 1;
+          const cv = el("canvas", { width: Math.round(w * dpr), height: Math.round(h * dpr), role: "img", "aria-label": `${s.legend} by census tract, ${pair.inset}, with the main map's layers` });
+          cv.style.height = `${h}px`;
+          const g = cv.getContext("2d"); g.scale(dpr, dpr);
+          this.paintMap(g, [0, 0, w, h], [0, 0, w, h], feats, { colorTown: pair.inset, tractsOnly: this.peek, measure: s.measure, br: this.br, method: s.method, pal: this.pal, outline: !this.peek && this.outlineActive(), lw: C.insetLineScale(w) });
+          this.insetEl.append(cv);
+        }
+      } else {
+        const project = C.fitProjection(turf.bbox(turf.featureCollection(feats)), 214, 170).project;
+        const paths = feats.map(f => { const c = C.classOf(f.properties[valueKey(s.measure)], this.br, s.method);
+          return `<path d="${C.pathFor(f.geometry, project)}" fill="${c < 0 ? "#e5e5e5" : this.pal[c]}" stroke="#fff" stroke-width="0.6" fill-rule="evenodd"/>`; }).join("");
+        this.insetEl.innerHTML = `<svg viewBox="0 0 214 170" width="100%" role="img" aria-label="${esc(s.legend)} by census tract, without other layers">${paths}${this.insetEdges(project, this.townEdges)}</svg>`;
+      }
+      this.renderInsetActions();
     }
 
     /** Highlight one tract on the map (a click on its row in the tract table), or clear it with null. */
@@ -911,7 +1067,7 @@
       const s = this.s, br = this.br;
       const fill = `<div class="lt">${esc(s.legend)}</div>` +
         br.slice(1).map((v, i) => `<div><i class="sw" style="background:${this.pal[i]}"></i>${fmtFor(s.measure)(br[i])} – ${fmtFor(s.measure)(v)}</div>`).join("");
-      const fillNote = `<div class="lsrc">${C.METHODS[s.method]}, ${Math.max(0, br.length - 1)} classes</div>`;
+      const fillNote = `<div class="lsrc">${C.METHODS[s.method]}, ${Math.max(0, br.length - 1)} classes</div>` + (this.splitPair() ? `<div class="lsrc">${SHARED_CLASSES}</div>` : "");
       let outline = "";
       if (this.outlineActive()) {
         const { shown, note, caption } = this.outlineLegendRows();
@@ -920,7 +1076,7 @@
           `<div class="lsrc">${esc(note)}</div>` + (caption ? `<div class="lnote">${esc(caption)}</div>` : "");
       }
       if (this.team) {
-        const rows = [];
+        const rows = this.edgeRows().map(r => `<div><i class="sw" style="background:#fff;border:2.5px solid ${r.color}"></i>${esc(r.text)}</div>`);
         if (s.show.includes("parks")) rows.push(`<div><i class="sw pk"></i>${PARKS_LABEL}${s.clip && this.townLines.length ? `, clipped to ${esc(s.towns.join(" and "))}` : ""}</div>`);
         if (s.clip && this.townLines.length) rows.push('<div><i class="sw tl"></i>Town line</div>');
         if (s.show.includes("routes")) rows.push(`<div><i class="sw rd"></i>${esc(this.condLabel())}</div>`);
@@ -1051,6 +1207,73 @@
     }
 
     /* ---------------- saved image (drawn on a canvas; the basemap is not included) ---------------- */
+    /** Paint one map frame: other towns grey, the chosen tracts in their classes (grey for any city but colorTown in the
+        split view), the outline measure, the city outlines, then every layer unless tracts only. The saved image's main
+        map and inset and the split view's on-screen inset all use it (her pick "B" 2026-12-07: the inset shows the same
+        layers as the main map). Returns the projection, for the scale bar. */
+    paintMap(g, box, fitBox, frameFeats, { colorTown, co = false, tractsOnly, measure, br, method, pal, outline = false, focusGroup = [], viewAlpha = this.viewAlpha, lw = 1 }) {
+      const s = this.s;
+      const bb = turf.bbox(turf.featureCollection(frameFeats));
+      const projection = C.fitProjection(bb, fitBox[2], fitBox[3]);
+      const P = point => { const [x, y] = projection.project(point); return [fitBox[0] + x, fitBox[1] + y]; };
+      const poly = gm => { const ps = gm.type === "Polygon" ? [gm.coordinates] : gm.type === "MultiPolygon" ? gm.coordinates : []; g.beginPath(); ps.forEach(p => p.forEach(r => r.forEach((pt, i) => { const [a, b] = P(pt); i ? g.lineTo(a, b) : g.moveTo(a, b); }))); };
+      const line = gm => { const ls = gm.type === "LineString" ? [gm.coordinates] : gm.coordinates; g.beginPath(); ls.forEach(l => l.forEach((pt, i) => { const [a, b] = P(pt); i ? g.lineTo(a, b) : g.moveTo(a, b); })); };
+      const view = [bb[0] - 0.05, bb[1] - 0.05, bb[2] + 0.05, bb[3] + 0.05];
+      g.save(); g.beginPath(); g.rect(...box); g.clip(); g.fillStyle = "#f3f4f3"; g.fillRect(...box);
+      this.data.tracts.forEach(f => {
+        if (s.towns.includes(f.properties.City_Town)) return;
+        const t = f.bbox || (f.bbox = turf.bbox(f)); if (t[0] > view[2] || t[2] < view[0] || t[1] > view[3] || t[3] < view[1]) return;
+        poly(f.geometry); g.fillStyle = "#e3e6e5"; g.fill("evenodd"); g.strokeStyle = "#fff"; g.lineWidth = 0.8 * lw; g.stroke();
+      });
+      this.sel.forEach(f => {
+        const c = co ? -1 : C.classOf(f.properties[valueKey(measure)], br, method);
+        const grey = colorTown && f.properties.City_Town !== colorTown;
+        poly(f.geometry); g.fillStyle = co ? "#ffffff" : grey ? "#d9dcdb" : c < 0 ? "#e5e5e5" : pal[c]; g.fill("evenodd");
+        g.strokeStyle = co ? "#4b5552" : "#fff"; g.lineWidth = (co ? 1.2 : 1) * lw; g.stroke();
+      });
+      if (outline) this.outlineTracts().forEach(({ f, k }) => {
+        g.save(); poly(f.geometry); g.clip("evenodd"); poly(f.geometry);
+        g.strokeStyle = this.olPal[k]; g.lineWidth = 8 * lw; g.stroke(); g.restore();
+      });
+      // City outlines (team pages, her ask 2026-12-07) stay in every image mode and are not dimmed by the opacity slider.
+      g.lineJoin = "round";
+      this.townEdges.forEach(t => { poly(t.geometry); g.strokeStyle = "#fff"; g.lineWidth = 6 * lw; g.stroke(); });
+      this.townEdges.forEach(t => { poly(t.geometry); g.strokeStyle = t.color; g.lineWidth = 3 * lw; g.stroke(); });
+      if (!tractsOnly) {
+        g.globalAlpha = viewAlpha;
+        if (this.team) this.pair.filter(b => b.union).forEach(b => { poly(b.union.geometry); g.globalAlpha = BUF_TINT * viewAlpha; g.fillStyle = b.color; g.fill("evenodd"); g.globalAlpha = viewAlpha; });
+        if (this.team && this.overlap) { poly(this.overlap.geometry); g.fillStyle = overlapPattern(g); g.fill("evenodd"); }
+        if (this.team) {
+          g.lineJoin = "round";
+          this.pair.filter(b => b.union).forEach(b => { poly(b.union.geometry); g.strokeStyle = "#fff"; g.lineWidth = 5 * lw; g.stroke(); });
+          this.pair.filter(b => b.union).forEach(b => { poly(b.union.geometry); g.strokeStyle = b.color; g.lineWidth = 2.4 * lw; g.stroke(); });
+        }
+        this.offParks.forEach(f => { poly(f.geometry); g.fillStyle = "rgba(213,218,215,.9)"; g.fill(); });
+        const sq = (gm, fill) => { const [a, b] = P(gm.coordinates); g.fillStyle = fill; g.fillRect(a - 5, b - 5, 10, 10); g.strokeStyle = "#fff"; g.lineWidth = 1.2 * lw; g.strokeRect(a - 5, b - 5, 10, 10); };
+        if (this.team) {
+          this.parks.forEach(f => { poly(f.geometry); g.fillStyle = "rgba(124,184,127,.75)"; g.fill("evenodd"); });
+          this.townLines.forEach(gm => { poly(gm); g.setLineDash([4, 3]); g.strokeStyle = "#1d2522"; g.lineWidth = 1.2 * lw; g.stroke(); g.setLineDash([]); });
+          this.routes.forEach(f => { line(f.geometry); g.strokeStyle = "#2b2b2b"; g.lineWidth = 3 * lw; g.stroke(); });
+          this.offCenters.forEach(f => sq(f.geometry, "#8a948f"));
+          this.centers.forEach(f => sq(f.geometry, CHC_COLOR));
+          this.places.forEach(f => {
+            const [a, b] = P(f.geometry.coordinates), colors = C.placeTypes(f, s.show).map(type => STORE_COLORS[type]);
+            g.beginPath(); g.arc(a, b, 7.6, 0, 2 * Math.PI); g.fillStyle = "#fff"; g.fill();
+            colors.forEach((color, i) => { g.beginPath(); g.moveTo(a, b); g.arc(a, b, 6, -Math.PI / 2 + i * 2 * Math.PI / colors.length, -Math.PI / 2 + (i + 1) * 2 * Math.PI / colors.length); g.closePath(); g.fillStyle = color; g.fill(); });
+            g.beginPath(); g.arc(a, b, 6, 0, 2 * Math.PI); g.strokeStyle = "#1d2522"; g.lineWidth = 1 * lw; g.stroke();
+          });
+        } else {
+          this.offCenters.forEach(f => sq(f.geometry, "#8a948f"));
+          this.cond.forEach(f => { if (f.geometry.type === "Point") sq(f.geometry, CHC_COLOR); else if (f.geometry.type.includes("Line")) { line(f.geometry); g.strokeStyle = "#2b2b2b"; g.lineWidth = 3 * lw; g.stroke(); } else { poly(f.geometry); g.fillStyle = "rgba(124,184,127,.75)"; g.fill(); } });
+          this.bufs.forEach(b => { poly(b.geometry); g.strokeStyle = s.bufColor; g.lineWidth = 1.6 * lw; g.globalAlpha = viewAlpha * (this.focusRings ? 0.25 : 1); g.stroke(); g.globalAlpha = viewAlpha; });
+        }
+      }
+      focusGroup.forEach((f, i) => { poly(f.geometry); g.fillStyle = FOCUS_COLS[i] + "59"; g.fill(); g.strokeStyle = FOCUS_COLS[i]; g.lineWidth = 3 * lw; g.stroke();
+        poly(this.focusRings[i].geometry); g.setLineDash(i % 3 === 0 ? [] : i % 3 === 1 ? [10, 6] : [3, 5]); g.stroke(); g.setLineDash([]); });
+      g.restore(); g.globalAlpha = 1;
+      return projection;
+    }
+
     renderImage() {
       // A team's research question (her pick 2026-11-19) prints under the title; the map moves down to make room.
       const s = this.s, rq = String(s.rq || "").trim(), rqText = rq ? `Research question: ${rq}` : "";
@@ -1059,13 +1282,16 @@
       const { measure, method, legend, br, pal } = this.imageFill();
       const mode = this.imageMode(), co = mode === "cond", tractsOnly = mode === "tracts";
       const outline = mode === "all" && this.outlineActive() ? this.outlineLegendRows() : null;
-      const insetOff = this.insetOff || co || tractsOnly;
+      const pair = this.splitPair(), insetTracts = pair ? this.sel.filter(f => f.properties.City_Town === pair.inset) : this.sel;
+      const insetOff = this.insetOff || co || (tractsOnly && !pair);
       const focusGroup = tractsOnly ? [] : this.focusGroup;
-      const insetHeight = insetOff ? 0 : 252;
+      // Her pick "C" 2026-12-07: the split view's inset is bigger, so its layers stay readable; the image widens to fit it.
+      const [iw, ih] = pair ? [430, 320] : [290, 210];
+      const insetHeight = insetOff ? 0 : ih + 42;
       const font = (w, px) => `${w} ${px}px -apple-system, "Helvetica Neue", Arial, sans-serif`;
       const scratch = document.createElement("canvas").getContext("2d"), legendTop = 100 + dy;
       const wrappedHeight = (text, width, weight, size, lineHeight) => Math.max(0, lines(scratch, text, width, font(weight, size)).length - 1) * lineHeight;
-      let legendHeight = co ? 27 : insetHeight + wrappedHeight(legend, 290, "bold", 16, 20) + 30 + br.slice(1).length * 27 + 32;
+      let legendHeight = co ? 27 : insetHeight + wrappedHeight(legend, 290, "bold", 16, 20) + 30 + br.slice(1).length * 27 + 32 + (pair ? wrappedHeight(SHARED_CLASSES, 290, "", 13, 17) + 20 : 0);
       if (outline) {
         legendHeight += wrappedHeight(this.outlineName(), 290, "bold", 16, 20) + 30 + outline.shown.length * 27 + wrappedHeight(outline.note, 290, "", 13, 17) + 32;
         if (outline.caption) legendHeight += wrappedHeight(outline.caption, 290, "italic", 14, 18) + 32;
@@ -1081,12 +1307,34 @@
         if (stores.length >= 2) teamRows.push({ kind: "split", colors: stores.map(store => STORE_COLORS[store.key]), text: "A store on two or more of these lists" });
         this.pair.forEach(b => teamRows.push({ kind: "buffer", color: b.color, text: `${b.miles}-mile buffer, ${b.label}` }));
         if (this.pair.length === 2) teamRows.push({ kind: "both", text: "Inside both buffers" });
-        teamRows.forEach(row => { legendHeight += wrappedHeight(row.text, 250, "", 15, 19) + 27; });
       }
-      if (!tractsOnly && !this.team && this.bufs.length) legendHeight += wrappedHeight(this.bufName(), 250, "", 15, 19) + 27;
-      if (!tractsOnly && !this.team && this.cond.length) legendHeight += wrappedHeight(this.condName(), 250, "", 15, 19) + 27;
-      focusGroup.forEach(f => { legendHeight += wrappedHeight(`${f.properties.SITE_NAME || "Unnamed open space"} (${fmt(f.properties.GIS_ACRES)} ac)`, 250, "bold", 15, 19) + 27; });
-      if (s.towns.length) legendHeight += 27;
+      const edgeRows = this.team ? this.edgeRows() : [];
+      // Every row of the map key below the color classes: one swatch and one label each.
+      const box2 = (fill, stroke, width) => (x, y) => { if (fill) { g.fillStyle = fill; g.fillRect(x, y - 14, 26, 18); } if (stroke) { g.strokeStyle = stroke; g.lineWidth = width; g.strokeRect(x, y - 14, 26, 18); } };
+      const dash = (color, width, pattern) => (x, y) => { g.strokeStyle = color; g.lineWidth = width; g.setLineDash(pattern); g.beginPath(); g.moveTo(x, y - 5); g.lineTo(x + 26, y - 5); g.stroke(); g.setLineDash([]); };
+      const pie = colors => (x, y) => { colors.forEach((color, i) => { g.beginPath(); g.moveTo(x + 13, y - 5); g.arc(x + 13, y - 5, 6, -Math.PI / 2 + i * 2 * Math.PI / colors.length, -Math.PI / 2 + (i + 1) * 2 * Math.PI / colors.length); g.closePath(); g.fillStyle = color; g.fill(); }); g.beginPath(); g.arc(x + 13, y - 5, 6, 0, 2 * Math.PI); g.strokeStyle = "#1d2522"; g.lineWidth = 1; g.stroke(); };
+      const teamKey = row => row.kind === "parks" ? box2("rgba(124,184,127,.75)") : row.kind === "town" ? dash("#1d2522", 1.2, [4, 3]) : row.kind === "routes" ? dash("#2b2b2b", 3, [])
+        : row.kind === "chcs" ? (x, y) => { g.fillStyle = CHC_COLOR; g.fillRect(x + 8, y - 10, 10, 10); } : row.kind === "store" ? pie([row.color]) : row.kind === "split" ? pie(row.colors)
+        : row.kind === "buffer" ? box2(tint(row.color), row.color, 2.4) : (x, y) => { g.fillStyle = pattern; g.fillRect(x, y - 14, 26, 18); g.strokeStyle = "#aaa"; g.lineWidth = 1; g.strokeRect(x, y - 14, 26, 18); };
+      const keyRows = [
+        ...edgeRows.map(row => ({ text: row.text, key: box2("#fff", row.color, 3) })),
+        ...teamRows.map(row => ({ text: row.text, key: teamKey(row) })),
+        ...(!tractsOnly && !this.team && this.bufs.length ? [{ text: this.bufName(), key: box2(null, s.bufColor, 2.5) }] : []),
+        ...(!tractsOnly && !this.team && this.cond.length ? [{ text: this.condName(), key: s.condType === "routes" ? dash("#2b2b2b", 3, []) : s.condType === "chcs" ? (x, y) => { g.fillStyle = CHC_COLOR; g.fillRect(x + 8, y - 10, 10, 10); } : box2("rgba(124,184,127,.75)") }] : []),
+        ...focusGroup.map((f, i) => ({ text: `${f.properties.SITE_NAME || "Unnamed open space"} (${fmt(f.properties.GIS_ACRES)} ac)`, bold: true, color: FOCUS_COLS[i], key: box2(FOCUS_COLS[i] + "59", FOCUS_COLS[i], 3) })),
+        ...(s.towns.length ? [{ text: "Other towns (not compared)", key: box2("#e3e6e5") }] : [])
+      ];
+      // Her pick "C" 2026-12-07: on team pages the key sits under the main map in two columns, so a long key no longer
+      // leaves white space under the map. Exercise 4 and the midterm keep it on the right.
+      const under = this.team, tw = under ? 310 : 250;
+      keyRows.forEach(row => { row.h = wrappedHeight(row.text, tw, row.bold ? "bold" : "", 15, 19) + 27; });
+      const keyHeight = keyRows.reduce((sum, row) => sum + row.h, 0);
+      // Two columns under the main map: fill the first until it holds about half.
+      let split = 0;
+      if (under) for (let acc = 0; split < keyRows.length && acc + keyRows[split].h / 2 < keyHeight / 2; split++) acc += keyRows[split].h;
+      const columns = under ? [keyRows.slice(0, split), keyRows.slice(split)] : [keyRows];
+      const columnHeight = Math.max(0, ...columns.map(col => col.reduce((sum, row) => sum + row.h, 0)));
+      if (!under) legendHeight += keyHeight;
       const src = this.data.sources;
       const sourceValues = tractsOnly ? [] : this.team ? [
         s.show.includes("parks") && src.openspace && src.openspace.source,
@@ -1098,82 +1346,41 @@
       const tractSources = co ? [C.condOnlySource()] : [TERM[measure] && TERM[measure].src, outline && TERM[s.olMeasure]?.src, src.tracts && src.tracts.source];
       const srcText = C.sourceLine([...tractSources, ...sourceValues]);
       const sourceHeight = wrappedHeight(srcText, 1050, "", 13, 18);
-      const W = 1100, H = this.team || tractsOnly ? Math.max(760 + dy, legendTop + legendHeight + 80) + sourceHeight : insetOff && !outline ? 760 + dy : Math.max(760 + dy, legendTop + legendHeight + 80), cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+      const mapTop = 74 + dy, keyTop = mapTop + 600 + 40;
+      const contentBottom = under ? Math.max(mapTop + 600, legendTop + legendHeight, keyTop + columnHeight) : 0;
+      const W = pair && !insetOff ? 1240 : 1100, H = under ? contentBottom + 86 + sourceHeight : this.team || tractsOnly ? Math.max(760 + dy, legendTop + legendHeight + 80) + sourceHeight : insetOff && !outline ? 760 + dy : Math.max(760 + dy, legendTop + legendHeight + 80), cv = document.createElement("canvas"); cv.width = W; cv.height = H;
       const g = cv.getContext("2d");
       g.fillStyle = "#fff"; g.fillRect(0, 0, W, H);
-      const box = [24, 74 + dy, 740, 600], fitBox = [box[0], box[1], box[2], box[3] - 104]; // tracts stop above the north arrow and scale
-      const frameFeats = tractsOnly ? this.sel : this.focusRings || this.sel;
-      const bb = turf.bbox(turf.featureCollection(frameFeats));
-      const projection = C.fitProjection(bb, fitBox[2], fitBox[3]), sc = projection.sc;
-      const P = point => { const [x, y] = projection.project(point); return [fitBox[0] + x, fitBox[1] + y]; };
-      const poly = gm => { const ps = gm.type === "Polygon" ? [gm.coordinates] : gm.type === "MultiPolygon" ? gm.coordinates : []; g.beginPath(); ps.forEach(p => p.forEach(r => r.forEach((pt, i) => { const [a, b] = P(pt); i ? g.lineTo(a, b) : g.moveTo(a, b); }))); };
-      const line = gm => { const ls = gm.type === "LineString" ? [gm.coordinates] : gm.coordinates; g.beginPath(); ls.forEach(l => l.forEach((pt, i) => { const [a, b] = P(pt); i ? g.lineTo(a, b) : g.moveTo(a, b); })); };
-      const view = [bb[0] - 0.05, bb[1] - 0.05, bb[2] + 0.05, bb[3] + 0.05];
-      g.save(); g.beginPath(); g.rect(...box); g.clip(); g.fillStyle = "#f3f4f3"; g.fillRect(...box);
-      this.data.tracts.forEach(f => {
-        if (s.towns.includes(f.properties.City_Town)) return;
-        const t = f.bbox || (f.bbox = turf.bbox(f)); if (t[0] > view[2] || t[2] < view[0] || t[1] > view[3] || t[3] < view[1]) return;
-        poly(f.geometry); g.fillStyle = "#e3e6e5"; g.fill("evenodd"); g.strokeStyle = "#fff"; g.lineWidth = 0.8; g.stroke();
-      });
-      this.sel.forEach(f => {
-        const c = co ? -1 : C.classOf(f.properties[valueKey(measure)], br, method);
-        poly(f.geometry); g.fillStyle = co ? "#ffffff" : c < 0 ? "#e5e5e5" : pal[c]; g.fill("evenodd");
-        g.strokeStyle = co ? "#4b5552" : "#fff"; g.lineWidth = co ? 1.2 : 1; g.stroke();
-      });
-      if (outline) this.outlineTracts().forEach(({ f, k }) => {
-        g.save(); poly(f.geometry); g.clip("evenodd"); poly(f.geometry);
-        g.strokeStyle = this.olPal[k]; g.lineWidth = 8; g.stroke(); g.restore();
-      });
-      let pattern;
-      if (!tractsOnly) {
-        g.globalAlpha = this.viewAlpha;
-        if (this.team) {
-          const tile = document.createElement("canvas"); tile.width = tile.height = 7;
-          const tg = tile.getContext("2d"); tg.fillStyle = "rgba(255,255,255,.45)"; tg.fillRect(0, 0, 7, 7); tg.fillStyle = "#4a148c"; tg.fillRect(0, 0, 2, 7);
-          pattern = g.createPattern(tile, "repeat"); pattern.setTransform(new DOMMatrix().rotate(45));
-        }
-        if (this.team) this.pair.filter(b => b.union).forEach(b => { poly(b.union.geometry); g.globalAlpha = BUF_TINT; g.fillStyle = b.color; g.fill("evenodd"); g.globalAlpha = 1; });
-        if (this.team && this.overlap) { poly(this.overlap.geometry); g.fillStyle = pattern; g.fill("evenodd"); }
-        if (this.team) {
-          g.lineJoin = "round";
-          this.pair.filter(b => b.union).forEach(b => { poly(b.union.geometry); g.strokeStyle = "#fff"; g.lineWidth = 5; g.stroke(); });
-          this.pair.filter(b => b.union).forEach(b => { poly(b.union.geometry); g.strokeStyle = b.color; g.lineWidth = 2.4; g.stroke(); });
-        }
-        this.offParks.forEach(f => { poly(f.geometry); g.fillStyle = "rgba(213,218,215,.9)"; g.fill(); });
-        const sq = (gm, fill) => { const [a, b] = P(gm.coordinates); g.fillStyle = fill; g.fillRect(a - 5, b - 5, 10, 10); g.strokeStyle = "#fff"; g.lineWidth = 1.2; g.strokeRect(a - 5, b - 5, 10, 10); };
-        if (this.team) {
-          this.parks.forEach(f => { poly(f.geometry); g.fillStyle = "rgba(124,184,127,.75)"; g.fill("evenodd"); });
-          this.townLines.forEach(gm => { poly(gm); g.setLineDash([4, 3]); g.strokeStyle = "#1d2522"; g.lineWidth = 1.2; g.stroke(); g.setLineDash([]); });
-          this.routes.forEach(f => { line(f.geometry); g.strokeStyle = "#2b2b2b"; g.lineWidth = 3; g.stroke(); });
-          this.offCenters.forEach(f => sq(f.geometry, "#8a948f"));
-          this.centers.forEach(f => sq(f.geometry, CHC_COLOR));
-          this.places.forEach(f => {
-            const [a, b] = P(f.geometry.coordinates), colors = C.placeTypes(f, s.show).map(type => STORE_COLORS[type]);
-            g.beginPath(); g.arc(a, b, 7.6, 0, 2 * Math.PI); g.fillStyle = "#fff"; g.fill();
-            colors.forEach((color, i) => { g.beginPath(); g.moveTo(a, b); g.arc(a, b, 6, -Math.PI / 2 + i * 2 * Math.PI / colors.length, -Math.PI / 2 + (i + 1) * 2 * Math.PI / colors.length); g.closePath(); g.fillStyle = color; g.fill(); });
-            g.beginPath(); g.arc(a, b, 6, 0, 2 * Math.PI); g.strokeStyle = "#1d2522"; g.lineWidth = 1; g.stroke();
-          });
-        } else {
-          this.offCenters.forEach(f => sq(f.geometry, "#8a948f"));
-          this.cond.forEach(f => { if (f.geometry.type === "Point") sq(f.geometry, CHC_COLOR); else if (f.geometry.type.includes("Line")) { line(f.geometry); g.strokeStyle = "#2b2b2b"; g.lineWidth = 3; g.stroke(); } else { poly(f.geometry); g.fillStyle = "rgba(124,184,127,.75)"; g.fill(); } });
-          this.bufs.forEach(b => { poly(b.geometry); g.strokeStyle = s.bufColor; g.lineWidth = 1.6; g.globalAlpha = this.viewAlpha * (this.focusRings ? 0.25 : 1); g.stroke(); g.globalAlpha = this.viewAlpha; });
-        }
-      }
-      focusGroup.forEach((f, i) => { poly(f.geometry); g.fillStyle = FOCUS_COLS[i] + "59"; g.fill(); g.strokeStyle = FOCUS_COLS[i]; g.lineWidth = 3; g.stroke();
-        poly(this.focusRings[i].geometry); g.setLineDash(i % 3 === 0 ? [] : i % 3 === 1 ? [10, 6] : [3, 5]); g.stroke(); g.setLineDash([]); });
-      g.restore(); g.globalAlpha = 1; g.strokeStyle = "#b8bfbc"; g.lineWidth = 1; g.strokeRect(...box);
+      const box = [24, mapTop, 740, 600], fitBox = [box[0], box[1], box[2], box[3] - 104]; // tracts stop above the north arrow and scale
+      const mainTracts = pair ? this.sel.filter(f => f.properties.City_Town === pair.main) : this.sel;
+      const frameFeats = tractsOnly ? mainTracts : this.focusRings || mainTracts;
+      const look = { co, tractsOnly, measure, br, method, pal, outline: !!outline };
+      const sc = this.paintMap(g, box, fitBox, frameFeats, { colorTown: pair && pair.main, ...look, focusGroup }).sc;
+      const pattern = this.team ? overlapPattern(g) : null;
+      g.globalAlpha = 1; g.strokeStyle = "#b8bfbc"; g.lineWidth = 1; g.strokeRect(...box);
       // title
       g.fillStyle = "#1d2522"; g.font = font("bold", 24); wrap(g, this.imageTitle(), 24, 44, 1050, 28);
       if (rqLines.length) { g.font = font("italic", 17); g.fillStyle = "#12302d"; rqLines.forEach((ln, i) => g.fillText(ln, 24, 70 + i * 22)); }
       // legend
       let x = 790, y = 100 + dy;
       if (!insetOff) {
-        g.fillStyle = "#1d2522"; g.font = font("bold", 13); g.fillText("Census tract colors only", x, y);
-        const top = y + 10, project = C.fitProjection(turf.bbox(turf.featureCollection(this.sel)), 290, 210).project;
-        g.fillStyle = "#eef0ef"; g.fillRect(x, top, 290, 210);
-        this.sel.forEach(f => { const c = C.classOf(f.properties[valueKey(measure)], br, method);
-          const path = new Path2D(C.pathFor(f.geometry, point => { const [a, b] = project(point); return [x + a, top + b]; }));
-          g.fillStyle = c < 0 ? "#e5e5e5" : pal[c]; g.fill(path, "evenodd"); g.strokeStyle = "#fff"; g.lineWidth = 0.6; g.stroke(path); });
+        g.fillStyle = "#1d2522"; g.font = font("bold", 13); g.fillText(pair ? `Inset: ${pair.inset}` : "Census tract colors only", x, y);
+        const top = y + 10;
+        if (pair) {
+          // The saved image matches the screen: the split view's inset carries the main map's layers.
+          this.paintMap(g, [x, top, iw, ih], [x, top, iw, ih], insetTracts, { colorTown: pair.inset, ...look, lw: C.insetLineScale(iw) });
+          g.strokeStyle = "#b8bfbc"; g.lineWidth = 1; g.strokeRect(x, top, iw, ih);
+        } else {
+          const project = C.fitProjection(turf.bbox(turf.featureCollection(insetTracts)), 290, 210).project;
+          g.fillStyle = "#eef0ef"; g.fillRect(x, top, 290, 210);
+          insetTracts.forEach(f => { const c = C.classOf(f.properties[valueKey(measure)], br, method);
+            const path = new Path2D(C.pathFor(f.geometry, point => { const [a, b] = project(point); return [x + a, top + b]; }));
+            g.fillStyle = c < 0 ? "#e5e5e5" : pal[c]; g.fill(path, "evenodd"); g.strokeStyle = "#fff"; g.lineWidth = 0.6; g.stroke(path); });
+          const edgePaths = this.townEdges.map(t => [t, new Path2D(C.pathFor(t.geometry, point => { const [a, b] = project(point); return [x + a, top + b]; }))]);
+          g.lineJoin = "round";
+          edgePaths.forEach(([, path]) => { g.strokeStyle = "#fff"; g.lineWidth = 3; g.stroke(path); });
+          edgePaths.forEach(([t, path]) => { g.strokeStyle = t.color; g.lineWidth = 1.6; g.stroke(path); });
+        }
         y += insetHeight;
       }
       if (co) {
@@ -1183,7 +1390,9 @@
       } else {
         g.fillStyle = "#1d2522"; g.font = font("bold", 16); y = wrap(g, legend, x, y, 290, 20) + 30; g.font = font("", 15);
         br.slice(1).forEach((v, i) => { g.fillStyle = pal[i]; g.fillRect(x, y - 14, 26, 18); g.strokeStyle = "#aaa"; g.strokeRect(x, y - 14, 26, 18); g.fillStyle = "#1d2522"; g.fillText(`${fmtFor(measure)(br[i])} – ${fmtFor(measure)(v)}`, x + 36, y); y += 27; });
-        g.fillStyle = "#555"; g.font = font("", 13); g.fillText(`${C.METHODS[method]}, ${Math.max(0, br.length - 1)} classes`, x, y); y += 32; g.font = font("", 15);
+        g.fillStyle = "#555"; g.font = font("", 13); g.fillText(`${C.METHODS[method]}, ${Math.max(0, br.length - 1)} classes`, x, y);
+        if (pair) y = wrap(g, SHARED_CLASSES, x, y + 20, 290, 17);
+        y += 32; g.font = font("", 15);
       }
       if (outline) {
         g.fillStyle = "#1d2522"; g.font = font("bold", 16);
@@ -1200,23 +1409,9 @@
         }
         g.font = font("", 15);
       }
-      if (this.team) teamRows.forEach(row => {
-        if (row.kind === "parks") { g.fillStyle = "rgba(124,184,127,.75)"; g.fillRect(x, y - 14, 26, 18); }
-        if (row.kind === "town" || row.kind === "routes") { g.strokeStyle = row.kind === "town" ? "#1d2522" : "#2b2b2b"; g.lineWidth = row.kind === "town" ? 1.2 : 3; g.setLineDash(row.kind === "town" ? [4, 3] : []); g.beginPath(); g.moveTo(x, y - 5); g.lineTo(x + 26, y - 5); g.stroke(); g.setLineDash([]); }
-        if (row.kind === "chcs") { g.fillStyle = CHC_COLOR; g.fillRect(x + 8, y - 10, 10, 10); }
-        if (row.kind === "store") { g.beginPath(); g.arc(x + 13, y - 5, 6, 0, 2 * Math.PI); g.fillStyle = row.color; g.fill(); g.strokeStyle = "#1d2522"; g.lineWidth = 1; g.stroke(); }
-        if (row.kind === "split") { row.colors.forEach((color, i) => { g.beginPath(); g.moveTo(x + 13, y - 5); g.arc(x + 13, y - 5, 6, -Math.PI / 2 + i * 2 * Math.PI / row.colors.length, -Math.PI / 2 + (i + 1) * 2 * Math.PI / row.colors.length); g.closePath(); g.fillStyle = color; g.fill(); }); g.beginPath(); g.arc(x + 13, y - 5, 6, 0, 2 * Math.PI); g.strokeStyle = "#1d2522"; g.lineWidth = 1; g.stroke(); }
-        if (row.kind === "buffer") { g.fillStyle = tint(row.color); g.fillRect(x, y - 14, 26, 18); g.strokeStyle = row.color; g.lineWidth = 2.4; g.strokeRect(x, y - 14, 26, 18); }
-        if (row.kind === "both") { g.fillStyle = pattern; g.fillRect(x, y - 14, 26, 18); g.strokeStyle = "#aaa"; g.lineWidth = 1; g.strokeRect(x, y - 14, 26, 18); }
-        g.fillStyle = "#1d2522"; y = wrap(g, row.text, x + 36, y, 250, 19) + 27;
-      });
-      if (!tractsOnly && !this.team && this.bufs.length) { g.strokeStyle = s.bufColor; g.lineWidth = 2.5; g.strokeRect(x, y - 14, 26, 18); g.fillStyle = "#1d2522"; y = wrap(g, this.bufName(), x + 36, y, 250, 19) + 27; }
-      if (!tractsOnly && !this.team && this.cond.length) {
-        if (s.condType === "routes") { g.strokeStyle = "#2b2b2b"; g.lineWidth = 3; g.beginPath(); g.moveTo(x, y - 5); g.lineTo(x + 26, y - 5); g.stroke(); } else if (s.condType === "chcs") { g.fillStyle = CHC_COLOR; g.fillRect(x + 8, y - 10, 10, 10); } else { g.fillStyle = "rgba(124,184,127,.75)"; g.fillRect(x, y - 14, 26, 18); }
-        g.fillStyle = "#1d2522"; y = wrap(g, this.condName(), x + 36, y, 250, 19) + 27;
-      }
-      focusGroup.forEach((f, i) => { g.fillStyle = FOCUS_COLS[i] + "59"; g.fillRect(x, y - 14, 26, 18); g.strokeStyle = FOCUS_COLS[i]; g.lineWidth = 3; g.strokeRect(x, y - 14, 26, 18); g.fillStyle = FOCUS_COLS[i]; g.font = font("bold", 15); y = wrap(g, `${f.properties.SITE_NAME || "Unnamed open space"} (${fmt(f.properties.GIS_ACRES)} ac)`, x + 36, y, 250, 19) + 27; g.font = font("", 15); });
-      if (s.towns.length) { g.fillStyle = "#e3e6e5"; g.fillRect(x, y - 14, 26, 18); g.fillStyle = "#1d2522"; g.fillText("Other towns (not compared)", x + 36, y); y += 27; }
+      const drawRow = (row, rx, ry) => { row.key(rx, ry); g.fillStyle = row.color || "#1d2522"; g.font = font(row.bold ? "bold" : "", 15); const next = wrap(g, row.text, rx + 36, ry, tw, 19) + 27; g.font = font("", 15); return next; };
+      if (under) columns.forEach((col, c) => { let ry = keyTop + 14; col.forEach(row => { ry = drawRow(row, 24 + c * 380, ry); }); });
+      else keyRows.forEach(row => { y = drawRow(row, x, y); });
       g.fillStyle = "#1d2522"; g.font = font("", 13);
       drawNorthScale(g, box, sc, font);
       // source line
@@ -1240,6 +1435,14 @@
   function lines(g, text, w, f) { g.font = f; const out = []; let line = ""; for (const word of String(text).split(" ")) { const t = line ? line + " " + word : word; if (g.measureText(t).width > w && line) { out.push(line); line = word; } else line = t; } if (line) out.push(line); return out; }
 
   function wrap(g, text, x, y, w, lh) { let line = ""; for (const word of String(text).split(" ")) { const t = line ? line + " " + word : word; if (g.measureText(t).width > w && line) { g.fillText(line, x, y); y += lh; line = word; } else line = t; } g.fillText(line, x, y); return y; }
+
+  /** The hatch for "Inside both buffers" (team pages). */
+  function overlapPattern(g) {
+    const tile = document.createElement("canvas"); tile.width = tile.height = 7;
+    const tg = tile.getContext("2d"); tg.fillStyle = "rgba(255,255,255,.45)"; tg.fillRect(0, 0, 7, 7); tg.fillStyle = "#4a148c"; tg.fillRect(0, 0, 2, 7);
+    const pattern = g.createPattern(tile, "repeat"); pattern.setTransform(new DOMMatrix().rotate(45));
+    return pattern;
+  }
 
   function drawNorthScale(g, box, sc, font) {
     // solid north arrow + two-part scale bar, on the map below the tracts
@@ -1270,6 +1473,7 @@
   }
 
   root.ExplorerImage = { lines, drawNorthScale, previewImage, saveImage };
+  root.TownSearch = townSearch;
 
   /** Add a question file's layers ({ key: {label, unit, src, decimals, year} }) to the explorer's labels. */
   Explorer.registerLayers = fields => Object.assign(TERM, fields);

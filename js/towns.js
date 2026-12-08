@@ -3,6 +3,7 @@
    The pure functions at the top are exported for the Node tests; the TownArea class is the page. */
 (function (root) {
   const C = () => (typeof ExplorerCore !== "undefined" ? ExplorerCore : root.ExplorerCore);
+  const townSearch = opts => (typeof TownSearch !== "undefined" ? TownSearch : root.TownSearch)(opts);
   const ONE_VARIABLE = ["One variable at a time:", " choose a variable in step 2, and the map shows it. The comparison table shows it for your cities. In step 3, add other variables to the table for context."];
   const NOTE = {
     title: "What is in this tab, and why some of it is not in the “Census tracts” tab",
@@ -185,7 +186,7 @@
             <details open><summary><span class="num">1</span> Choose your cities<button type="button" class="rlink" data-reset="cities">Reset</button></summary>
               <div class="ctl">
                 <div class="chips"></div>
-                <label><span class="sr">Add a comparison city</span><select data-k="add"></select></label>
+                <div data-k="add"></div>
                 <label class="check tstate"><input type="checkbox" data-k="state"> <span>Show Massachusetts in the table</span></label>
               </div>
             </details>
@@ -221,7 +222,6 @@
       this.el.querySelector("[data-reset=context]").onclick = e => { e.preventDefault(); e.stopPropagation(); this.resetContext(); };
       this.el.querySelector("[data-k=measure]").onchange = e => this.chooseVariable(e.target.value);
       this.el.querySelector("[data-k=tstart]").onclick = () => this.startOver();
-      this.el.querySelector("[data-k=add]").onchange = e => { if (e.target.value) this.add(e.target.value); };
       this.el.querySelector("[data-k=state]").onchange = e => { this.showState = e.target.checked; this.renderTable(); };
       this.legendEl = this.el.querySelector(".tlegend");
       const mapEl = this.el.querySelector(".tmap");
@@ -641,8 +641,9 @@
       const box = this.el.querySelector("[data-k=state]");
       box.closest("label").hidden = !this.cols.length; box.checked = this.showState;
       this.el.querySelector("[data-k=others]").closest("label").hidden = !this.cols.length;
-      const add = this.el.querySelector("[data-k=add]");
-      add.innerHTML = `<option value="">+ Add a comparison city…</option>` + Object.keys(this.by).filter(t => !this.cols.includes(t)).sort().map(t => `<option>${esc(t)}</option>`).join("");
+      // Her ask 2026-12-07: type a city's name instead of scrolling the list (the same box as the Census tracts tab).
+      this.el.querySelector("[data-k=add]").replaceChildren(townSearch({ names: Object.keys(this.by).filter(t => !this.cols.includes(t)).sort(),
+        label: "Add a comparison city", placeholder: "Type a city or town to compare…", onPick: t => this.add(t) }));
     }
   }
 

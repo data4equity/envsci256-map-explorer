@@ -57,6 +57,9 @@ main.wrap { padding-block: 16px 40px; display: grid; gap: 14px; }
 .xstrip .inhead { display: flex; align-items: center; gap: 4px; }
 .xstrip .inbox { background: #eef0ef; border: 1px solid var(--line); border-radius: 6px; }
 .xstrip .inbox svg { display: block; }
+.xstrip .inbox canvas { display: block; width: 100%; border-radius: 6px; }
+/* Her pick "B" 2026-12-07: a wider inset while one city is in it, so its layers can be read beside the main map. */
+@media (min-width: 901px) { .xmapcol.wide { grid-template-columns: minmax(0, 1fr) 380px; } }
 .xstrip .il { font: 600 .68rem var(--mono); text-transform: uppercase; letter-spacing: .03em; color: var(--muted); }
 .xmap { height: var(--map-h); position: relative; background: #eef0ef; }
 .xtable { min-width: 0; grid-column: 1 / -1; border-top: 1px solid var(--line); font-size: .82rem; }
@@ -316,3 +319,28 @@ button:disabled { opacity: .45; cursor: default; }
 .lic { margin: 2px 0 4px; padding-left: 0; list-style: none; font-size: .8rem; display: grid; gap: 2px; }
 .cnt { margin-left: auto; font: 600 .72rem var(--mono); color: var(--muted); }
 .sw.split { width: 12px; height: 12px; margin: 0 8px 0 3px; border: 0; }
+/* Team pages: each compared city's outline color beside its name in step 1 (her ask 2026-12-07). */
+.chip .dot { width: 11px; height: 11px; border-radius: 3px; display: inline-block; flex: none; }
+/* Team pages, step 1: one city on the main map, the comparison city in the inset (her ask 2026-12-07). */
+/* Her follow-up 2026-12-07 (pick "C"): highlighted so students notice it. */
+.splitbox { border: 2px solid var(--accent); border-radius: 10px; padding: 10px 11px; display: grid; gap: 7px; background: var(--accent-soft); }
+.splitbox .sbh { font-weight: 700; color: var(--accent); font-size: .86rem; }
+.splitbox input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); flex: none; }
+/* The same view from the inset, beside the map: "Show one city here", then swap or go back. */
+.xstrip .inbox { position: relative; }
+.inbtn { border: 0; background: var(--accent); color: #fff; border-radius: 999px; padding: 5px 11px; font: 700 .74rem var(--body); cursor: pointer; white-space: nowrap; }
+.inbtn.ghost { background: #fff; color: var(--accent); border: 1.5px solid var(--accent); }
+.inbtn.onmap { position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%); box-shadow: 0 2px 6px rgba(0, 0, 0, .25); }
+.inacts { display: grid; gap: 6px; }
+.inbtn:focus-visible { outline: 2px solid #111; outline-offset: 2px; }
+/* Type a town name instead of scrolling the list (team pages, both tabs). */
+.tsearch { position: relative; }
+.tsearch input { width: 100%; box-sizing: border-box; border: 1px solid #9aa7a1; border-radius: 7px; padding: 8px 34px 8px 10px; font: .88rem var(--body); }
+/* The ▾ opens the whole town list (her follow-up 2026-12-07: type, but also see the list). */
+.tsearch .tsall { position: absolute; right: 1px; top: 1px; bottom: 1px; width: 32px; border: 0; border-left: 1px solid #d5dbd8; border-radius: 0 6px 6px 0; background: #f3f5f4; color: var(--ink, #1d2522); font-size: .9rem; cursor: pointer; }
+.tsearch .tsall:hover { background: var(--accent-soft); }
+.tsearch input:focus { outline: 2px solid var(--accent); outline-offset: 0; }
+.tsearch ul { position: absolute; left: 0; right: 0; top: 100%; margin: 3px 0 0; padding: 4px; list-style: none; max-height: 16rem; overflow-y: auto; background: #fff; border: 1px solid #9aa7a1; border-radius: 7px; box-shadow: 0 6px 16px rgba(0, 0, 0, .15); z-index: 1000; font-size: .88rem; }
+.tsearch li { padding: 6px 8px; border-radius: 5px; cursor: pointer; }
+.tsearch li.on, .tsearch li[data-i]:hover { background: var(--accent-soft); }
+.tsearch li.none { color: var(--muted); cursor: default; }
